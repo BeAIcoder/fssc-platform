@@ -42,9 +42,10 @@ except ImportError:
     sys.exit(1)
 
 # ── 路径配置 ──
+import config as _cfg
 PROJECT_ROOT = Path(__file__).parent
 OUTPUT_DIR = PROJECT_ROOT / "output"
-MATCH_V2_FILE = OUTPUT_DIR / "bip_voucher_match_v2.json"
+MATCH_V2_FILE = _cfg.V2_MATCH_FILE  # V2 真值源路径统一由 config.py 管理
 RECORDS_DIR = OUTPUT_DIR / "records"
 SPLIT_DIR = OUTPUT_DIR / "bip_voucher_split"  # 裁切后的单页PDF
 

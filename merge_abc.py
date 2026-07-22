@@ -50,8 +50,8 @@ RECORDS_DIR = OUTPUT_DIR / "records"
 FILTERED_DIR = OUTPUT_DIR / "pdf_exports_filtered"
 EXPORTS_V5_DIR = OUTPUT_DIR / "pdf_exports_v5"
 
-# 匹配结果JSON
-BIP_MATCH_JSON = OUTPUT_DIR / "bip_voucher_match_v2.json"
+# 匹配结果JSON（V2 真值源路径统一由 config.py 管理）
+BIP_MATCH_JSON = config.V2_MATCH_FILE
 RECEIPT_MATCH_JSON = OUTPUT_DIR / "BankReceiptMatch" / "_匹配结果_最终.json"
 
 # ── 文件分类关键词 ──
