@@ -1,0 +1,196 @@
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+from dotenv import load_dotenv
+
+# ── PyInstaller onefile 兼容：EXE 模式下 BASE_DIR 指向 EXE 所在目录 ──
+if getattr(sys, 'frozen', False):
+    _EXE_DIR = Path(sys.executable).resolve().parent
+else:
+    _EXE_DIR = Path(__file__).resolve().parent
+
+# 从 EXE 所在目录加载 .env
+_env_path = _EXE_DIR / ".env"
+if _env_path.exists():
+    load_dotenv(_env_path, override=True)
+
+# 尝试从当前工作目录加载（如果不同）
+_cwd_env = Path.cwd() / ".env"
+if _cwd_env.exists() and _cwd_env.resolve() != _env_path.resolve():
+    load_dotenv(_cwd_env, override=True)
+
+BASE_DIR = _EXE_DIR
+
+# --- 门户与 FSSC 地址 ---
+PORTAL_URL = os.getenv("PORTAL_URL", "http://portal.REDACTED_DOMAIN.com")
+FSSC_BASE_URL = os.getenv("FSSC_BASE_URL", "http://fssc.REDACTED_DOMAIN.com")
+FSSC_URL = FSSC_BASE_URL  # 兼容旧代码
+FSSC_LOGIN_URL = f"{FSSC_BASE_URL}/login"
+
+# --- 登录凭据 ---
+USERNAME = os.getenv("USERNAME", "")
+PASSWORD = os.getenv("PASSWORD", "")
+
+# --- 数据查询日期范围 ---
+DATE_START = os.getenv("DATE_START", "2026-01-01")
+DATE_END = os.getenv("DATE_END", "")  # 空字符串表示不设置截止日期
+
+# --- 业务来源 ---
+_raw_sources = os.getenv("BUSINESS_SOURCES", "差旅报销单,业务招待报销单,合同付款单,合同分摊付款单,付款单")
+BUSINESS_SOURCES = [s.strip() for s in _raw_sources.split(",") if s.strip()]
+
+# --- 目录配置 ---
+OUTPUT_DIR = Path(os.getenv("OUTPUT_DIR", str(BASE_DIR / "output")))
+DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", str(BASE_DIR / "downloads")))
+LOG_DIR = Path(os.getenv("LOG_DIR", str(BASE_DIR / "logs")))
+PAYMENT_ACCOUNT_DIR = Path(os.getenv("PAYMENT_ACCOUNT_DIR", str(BASE_DIR / "paymentAccount")))
+BIP_PDF_DIR = OUTPUT_DIR / "bip_voucher_pdfs"
+V2_MATCH_FILE = OUTPUT_DIR / "bip_voucher_match_v2.json"
+PLATFORM_STATE_FILE = OUTPUT_DIR / ".platform_state.json"  # 断点续跑进度状态
+
+# --- 并发与性能 ---
+MAX_CONCURRENT_AGENTS = int(os.getenv("MAX_CONCURRENT_AGENTS", "3"))
+MAX_PAGES_LIMIT = int(os.getenv("MAX_PAGES_LIMIT", "520"))  # 分页提取最大页数
+DOWNLOAD_TIMEOUT_MS = int(os.getenv("DOWNLOAD_TIMEOUT_MS", "60000"))  # 文件下载超时（毫秒）
+DEFAULT_TIMEOUT_MS = int(os.getenv("DEFAULT_TIMEOUT_MS", "30000"))  # 页面操作默认超时（毫秒）
+VIEWPORT_WIDTH = int(os.getenv("VIEWPORT_WIDTH", "1920"))
+VIEWPORT_HEIGHT = int(os.getenv("VIEWPORT_HEIGHT", "1080"))
+
+# --- PDF 与打印 ---
+PDF_PRINTER = os.getenv("PDF_PRINTER", "Microsoft Print to PDF")
+
+# --- 告警 ---
+WECHAT_WEBHOOK_URL = os.getenv("WECHAT_WEBHOOK_URL", "")
+
+# --- API 客户端 ---
+API_TIMEOUT_SECONDS = int(os.getenv("API_TIMEOUT_SECONDS", "30"))  # 单次请求超时
+API_MAX_RETRIES = int(os.getenv("API_MAX_RETRIES", "3"))  # 最大重试次数（0=不重试）
+API_RETRY_BASE_DELAY = float(os.getenv("API_RETRY_BASE_DELAY", "1.0"))  # 重试基础退避（秒）
+API_BATCH_CONCURRENCY = int(os.getenv("API_BATCH_CONCURRENCY", "5"))  # 批量下载并发数
+
+# --- 对账 ---
+AMOUNT_TOLERANCE = float(os.getenv("AMOUNT_TOLERANCE", "0.01"))  # 对账金额容差
+
+# --- 性能与日志 ---
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+FILE_LOG_LEVEL = os.getenv("FILE_LOG_LEVEL", "DEBUG").upper()
+PERFORMANCE_TRACKING = os.getenv("PERFORMANCE_TRACKING", "0") == "1"
+
+
+def log_operation_safe(operation: str, detail: str = ""):
+    """config 模块内的简单日志输出，避免循环导入 logger。"""
+    import sys
+    print(f"[CONFIG] {operation} | {detail}", file=sys.stderr)
+
+
+# --- 公司代码映射 ---
+COMPANY_CODE_MAP_FILE = BASE_DIR / "company_codes.json"
+
+# --- 云南项目过滤 ---
+YUNNAN_KEYWORDS = os.getenv("YUNNAN_KEYWORDS", "云南,示例,曲靖,昆明,大理,丽江,版纳,保山,昭通,玉溪,普洱,临沧,文山,红河,德宏,楚雄,迪庆,怒江,西双版纳").split(",")
+
+
+def _load_company_code_map() -> dict[str, str]:
+    """从 JSON 文件加载公司代码映射，文件不存在则返回默认值。"""
+    default_map = {
+        "90001": "金湾",
+        "90002": "茶溪",
+        "90003": "园洲",
+        "90000": "示例综合项目",
+    }
+    if COMPANY_CODE_MAP_FILE.exists():
+        try:
+            import json
+            with open(COMPANY_CODE_MAP_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                log_operation_safe("加载公司代码映射", f"从 {COMPANY_CODE_MAP_FILE} 加载 {len(data)} 条映射")
+                return data
+        except Exception as e:
+            log_operation_safe("加载公司代码映射", f"文件读取失败，使用默认映射: {e}")
+    return default_map
+
+
+def is_yunnan_record(record: dict) -> bool:
+    """判断记录是否属于云南项目。
+
+    通过检查所有文本字段是否包含云南相关关键词来判断。
+    同时也检查公司代码是否映射为云南项目。
+
+    Args:
+        record: 记录字典。
+
+    Returns:
+        是否属于云南项目。
+    """
+    # 优先检查公司代码是否映射为云南项目
+    company_code = str(record.get("company_code", "")).strip()
+    project_name = COMPANY_CODE_MAP.get(company_code, "")
+    if project_name:
+        for kw in YUNNAN_KEYWORDS:
+            if kw in project_name:
+                return True
+
+    # 检查所有文本字段是否包含云南关键词
+    for value in record.values():
+        text = str(value).lower() if value else ""
+        for kw in YUNNAN_KEYWORDS:
+            if kw.lower() in text:
+                return True
+    return False
+
+
+COMPANY_CODE_MAP: dict[str, str] = _load_company_code_map()
+
+
+def ensure_directories():
+    for d in [OUTPUT_DIR, DOWNLOAD_DIR, LOG_DIR]:
+        d.mkdir(parents=True, exist_ok=True)
+
+
+def validate_config():
+    """校验配置项完整性与格式，返回错误列表。"""
+    errors: list[str] = []
+
+    # 必填项检查
+    missing = []
+    if not USERNAME:
+        missing.append("USERNAME")
+    if not PASSWORD:
+        missing.append("PASSWORD")
+    if not PORTAL_URL:
+        missing.append("PORTAL_URL")
+    if missing:
+        errors.append(
+            f"缺少必要的环境变量: {', '.join(missing)}。"
+            f"请在 .env 文件或环境变量中设置这些值。"
+        )
+
+    # 日期格式验证
+    if DATE_START:
+        try:
+            datetime.strptime(DATE_START, "%Y-%m-%d")
+        except ValueError:
+            errors.append(f"DATE_START 格式错误: {DATE_START}，应为 YYYY-MM-DD")
+    if DATE_END:
+        try:
+            datetime.strptime(DATE_END, "%Y-%m-%d")
+        except ValueError:
+            errors.append(f"DATE_END 格式错误: {DATE_END}，应为 YYYY-MM-DD")
+
+    # 并发数范围验证
+    if not (1 <= MAX_CONCURRENT_AGENTS <= 10):
+        errors.append(f"MAX_CONCURRENT_AGENTS 应在 1-10 之间，当前: {MAX_CONCURRENT_AGENTS}")
+
+    # URL 格式验证
+    for url_name in ["PORTAL_URL", "FSSC_BASE_URL"]:
+        url = globals()[url_name]
+        if url and not url.startswith(("http://", "https://")):
+            errors.append(f"{url_name} 应为有效URL: {url}")
+
+    if errors:
+        raise EnvironmentError("\n".join(errors))
+
+
+ensure_directories()

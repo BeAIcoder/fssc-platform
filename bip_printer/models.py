@@ -1,0 +1,42 @@
+"""bip_printer.models —— 凭证记录数据模型与账簿映射。
+
+从 bip_print_final.py 提取（2026-07-17 阶段 3 安全清理）。
+纯数据类，无外部依赖。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+# 账簿全称→简称映射（用于PDF内容验证）
+BOOK_SHORT_MAP: dict[str, str] = {
+    "金湾广场项目": "金湾",
+    "园洲商务中心项目": "园洲",
+    "示例商业管理有限公司": "示例",
+    "茶溪商业街项目": "茶溪",
+}
+
+
+@dataclass
+class VoucherRecord:
+    """凭证记录"""
+    period: str
+    voucher_no: str
+    bill_no: str = ""
+    payee: str = ""
+    amount: float = 0.0
+    entry_date: str = ""
+    book_short: str = ""  # 账簿简称: 金湾/茶溪/园洲/示例
+    book_full: str = ""   # 账簿全称
+
+    @property
+    def save_name(self) -> str:
+        """生成保存文件名（含账簿前缀以避免跨账簿重名）"""
+        if self.book_short:
+            return f"{self.book_short}_{self.period}_{self.voucher_no}".replace("/", "_")
+        return f"{self.period}_{self.voucher_no}".replace("/", "_")
+
+    @property
+    def legacy_save_name(self) -> str:
+        """旧格式文件名（无账簿前缀，用于向后兼容断点续打）"""
+        return f"{self.period}_{self.voucher_no}".replace("/", "_")

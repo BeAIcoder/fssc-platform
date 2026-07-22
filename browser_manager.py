@@ -1,0 +1,246 @@
+"""浏览器会话管理模块 - 基于 Playwright 的浏览器生命周期管理。"""
+
+import asyncio
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
+
+from playwright.async_api import async_playwright, Browser, BrowserContext, Page, Playwright
+
+from config import OUTPUT_DIR
+from logger import log_operation, log_error
+
+
+class BrowserManager:
+    """管理 Playwright 浏览器实例的生命周期，包括启动、页面管理和截图。"""
+
+    def __init__(self, headless: bool = False) -> None:
+        """初始化浏览器管理器。
+
+        Args:
+            headless: 是否以无头模式运行浏览器，默认为 False（有界面模式）。
+        """
+        self.headless = headless
+        self._playwright: Optional[Playwright] = None
+        self._browser: Optional[Browser] = None
+        self._context: Optional[BrowserContext] = None
+        self._page: Optional[Page] = None
+        self._default_timeout: int = 30000  # 30秒
+        # 操作锁：保护对主 Page 的并发访问，避免多 Worker 同时操作同一页面
+        self._page_lock = asyncio.Lock()
+        # Worker 专用的 Page 池：每个 worker 拥有独立的 Page 实例
+        self._worker_pages: dict[int, Page] = {}
+
+    async def start(self) -> None:
+        """启动 Chromium 浏览器并创建上下文。
+
+        创建浏览器实例时配置视口大小为 1920x1080，设置下载路径，
+        并将默认超时设为 30000ms。
+        """
+        log_operation("启动浏览器", f"headless={self.headless}")
+        try:
+            self._playwright = await async_playwright().start()
+
+            # 构建浏览器启动参数
+            launch_args = [
+                "--disable-blink-features=AutomationControlled",
+            ]
+
+            # 可选：kiosk-printing 参数，通过环境变量控制
+            # 启用后 Ctrl+P 会自动保存 PDF，无需手动操作打印对话框
+            if os.getenv("KIOSK_PRINTING", "").lower() in ("1", "true", "yes"):
+                launch_args.append("--kiosk-printing")
+                kiosk_pdf_path = os.getenv("KIOSK_PRINTING_PDF_PATH", "")
+                if kiosk_pdf_path:
+                    launch_args.append(f"--kiosk-printing-pdf-path={kiosk_pdf_path}")
+                log_operation("启动浏览器", "已启用 kiosk-printing 模式")
+
+            self._browser = await self._playwright.chromium.launch(
+                headless=self.headless,
+                args=launch_args,
+            )
+            self._context = await self._browser.new_context(
+                viewport={"width": 1920, "height": 1080},
+                accept_downloads=True,
+            )
+            self._context.set_default_timeout(self._default_timeout)
+            self._page = await self._context.new_page()
+            log_operation("浏览器启动成功")
+        except Exception as e:
+            log_error("启动浏览器", e)
+            await self.close()
+            raise
+
+    async def get_page(self) -> Page:
+        """获取当前活跃页面。
+
+        Returns:
+            当前活跃的 Page 对象。
+
+        Raises:
+            RuntimeError: 浏览器尚未启动。
+        """
+        if self._page is None or self._page.is_closed():
+            raise RuntimeError("浏览器尚未启动或页面已关闭，请先调用 start()")
+        return self._page
+
+    async def new_page(self) -> Page:
+        """打开一个新的浏览器标签页并设为活跃页面。
+
+        Returns:
+            新创建的 Page 对象。
+
+        Raises:
+            RuntimeError: 浏览器上下文尚未初始化。
+        """
+        if self._context is None:
+            raise RuntimeError("浏览器上下文尚未初始化，请先调用 start()")
+        self._page = await self._context.new_page()
+        log_operation("新建标签页")
+        return self._page
+
+    async def create_worker_page(self, worker_id: int) -> Page:
+        """为指定 worker 创建独立的浏览器标签页。
+
+        每个 worker 拥有自己的 Page 实例，避免并发冲突。
+        创建后会共享主 Page 所在的 BrowserContext（含 cookies 等）。
+
+        Args:
+            worker_id: Worker 编号。
+
+        Returns:
+            该 worker 专属的 Page 对象。
+
+        Raises:
+            RuntimeError: 浏览器上下文尚未初始化。
+        """
+        if self._context is None:
+            raise RuntimeError("浏览器上下文尚未初始化，请先调用 start()")
+        if worker_id in self._worker_pages:
+            return self._worker_pages[worker_id]
+        page = await self._context.new_page()
+        self._worker_pages[worker_id] = page
+        log_operation("创建Worker页面", f"Worker-{worker_id}")
+        return page
+
+    async def get_worker_page(self, worker_id: int) -> Page:
+        """获取指定 worker 的专属 Page，若未创建则自动创建。
+
+        如果 Page 已关闭，会自动移除并重新创建。
+
+        Args:
+            worker_id: Worker 编号。
+
+        Returns:
+            该 worker 专属的 Page 对象。
+        """
+        if worker_id in self._worker_pages:
+            page = self._worker_pages[worker_id]
+            if not page.is_closed():
+                return page
+            # Page 已关闭，移除旧记录以便 create_worker_page 创建新的
+            del self._worker_pages[worker_id]
+        return await self.create_worker_page(worker_id)
+
+    async def close_worker_page(self, worker_id: int) -> None:
+        """关闭指定 worker 的专属 Page 并从池中移除。"""
+        if worker_id in self._worker_pages:
+            try:
+                await self._worker_pages[worker_id].close()
+            except Exception:
+                pass
+            del self._worker_pages[worker_id]
+
+    @asynccontextmanager
+    async def page_operation(self, operation_name: str = ""):
+        """获取页面操作锁，确保对主 Page 的操作互斥。
+
+        用于需要独占访问主 Page 的场景（如 Worker 处理记录、API 分析等），
+        防止多个协程同时操作同一个 Page 导致数据错乱。
+
+        用法::
+
+            async with bm.page_operation("打开工单"):
+                page = await bm.get_page()
+                await page.click(...)
+
+        Args:
+            operation_name: 操作名称，仅用于日志标识。
+        """
+        await self._page_lock.acquire()
+        try:
+            log_operation("页面操作锁", f"获取: {operation_name}")
+            yield
+        finally:
+            self._page_lock.release()
+            log_operation("页面操作锁", f"释放: {operation_name}")
+
+    async def close(self) -> None:
+        """优雅关闭浏览器，释放所有资源。"""
+        log_operation("关闭浏览器")
+        # 先关闭所有 worker pages
+        for wid in list(self._worker_pages.keys()):
+            try:
+                await self._worker_pages[wid].close()
+            except Exception:
+                pass
+        self._worker_pages.clear()
+        # 原有的关闭逻辑保持不变
+        try:
+            if self._context is not None:
+                await self._context.close()
+        except Exception as e:
+            log_error("关闭浏览器上下文", e)
+        try:
+            if self._browser is not None:
+                await self._browser.close()
+        except Exception as e:
+            log_error("关闭浏览器实例", e)
+        try:
+            if self._playwright is not None:
+                await self._playwright.stop()
+        except Exception as e:
+            log_error("停止 Playwright", e)
+        finally:
+            self._playwright = None
+            self._browser = None
+            self._context = None
+            self._page = None
+
+    async def take_screenshot(self, name: str) -> Path:
+        """保存当前页面截图到输出目录，用于调试。
+
+        优先尝试完整页面截图；若因字体加载等原因超时，
+        则回退为视口截图，确保调试信息可保存。
+
+        Args:
+            name: 截图文件名（不含扩展名）。
+
+        Returns:
+            截图文件的完整路径。
+        """
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        screenshot_path = OUTPUT_DIR / f"{name}.png"
+        try:
+            page = await self.get_page()
+            try:
+                await page.screenshot(path=str(screenshot_path), full_page=True, timeout=15000)
+            except Exception:
+                # 完整页面截图失败时回退为视口截图
+                await page.screenshot(path=str(screenshot_path), full_page=False, timeout=10000)
+            log_operation("截图保存", f"路径: {screenshot_path}")
+        except Exception as e:
+            log_error(f"截图失败 ({name})", e)
+            raise
+        return screenshot_path
+
+    @property
+    def context(self) -> Optional[BrowserContext]:
+        """获取当前浏览器上下文。"""
+        return self._context
+
+    @property
+    def browser(self) -> Optional[Browser]:
+        """获取当前浏览器实例。"""
+        return self._browser

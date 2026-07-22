@@ -1,0 +1,407 @@
+{
+  "selectors": {
+    "AUTH": {
+      "logged_in_indicators": [
+        "nav",
+        "[class*='menu']",
+        "[class*='sidebar']",
+        "[class*='header']",
+        "[class*='dashboard']",
+        "[class*='user-info']",
+        "[class*='avatar']",
+        ".el-menu",
+        ".ant-menu",
+        ".el-dropdown"
+      ],
+      "fssc_username": ["#username"],
+      "fssc_password": ["#password1"],
+      "fssc_login_button": ["#login"],
+      "login_form_username": [
+        "input[type=\"text\"]",
+        "input[name=\"username\"]",
+        "input[placeholder*=\"用户名\"]",
+        "input[placeholder*=\"账号\"]",
+        "#username",
+        ".el-input input[type=\"text\"]"
+      ],
+      "fill_username": [
+        "input[name=\"username\"]",
+        "input[placeholder*=\"用户名\"]",
+        "input[placeholder*=\"账号\"]",
+        "#username",
+        "input[type=\"text\"]"
+      ],
+      "fill_password": [
+        "input[name=\"password\"]",
+        "input[placeholder*=\"密码\"]",
+        "#password",
+        "input[type=\"password\"]"
+      ],
+      "username_tab": [
+        "#lbApp",
+        "text=用户名",
+        "span:has-text(\"用户名\")",
+        "a:has-text(\"用户名\")",
+        "div:has-text(\"用户名\")",
+        "[class*=\"tab\"]:has-text(\"用户名\")"
+      ],
+      "captcha_input": [
+        "input[placeholder*=\"验证码\"]",
+        "input[name=\"captcha\"]",
+        "input[name=\"verifyCode\"]",
+        "input[name=\"code\"]",
+        "#captcha"
+      ],
+      "captcha_image": [
+        "img#img",
+        "img[onclick]",
+        "img[alt*=\"验证码\"]",
+        "img[src*=\"captcha\"]",
+        "img[src*=\"verify\"]",
+        "[class*=\"captcha\"] img"
+      ],
+      "captcha_refresh": ["img#img"],
+      "login_button": [
+        "#dologin",
+        ".u-loginbtn",
+        "a:has-text(\"登录\")",
+        "a:has-text(\"登 录\")",
+        "button:has-text(\"登录\")",
+        "button:has-text(\"登 录\")",
+        "button:has-text(\"Login\")",
+        "input[type=\"submit\"]",
+        "button[type=\"submit\"]",
+        ".el-button--primary",
+        ".ant-btn-primary"
+      ],
+      "login_error": [
+        "#msg",
+        ".errors",
+        ".error-message",
+        ".login-error",
+        "[class*=\"error\"]"
+      ],
+      "success_indicator": [
+        "nav",
+        "[class*='menu']",
+        "[class*='sidebar']",
+        "[class*='dashboard']",
+        "[class*='home']",
+        ".el-menu",
+        ".ant-menu",
+        "#header",
+        ".header"
+      ]
+    },
+    "NAVIGATION": {
+      "iframe": ["iframe"],
+      "fund_management": [
+        "text=资金管理",
+        "span:has-text(\"资金管理\")",
+        "a:has-text(\"资金管理\")",
+        "div:has-text(\"资金管理\")",
+        "[title=\"资金管理\"]",
+        ".el-submenu__title:has-text(\"资金管理\")",
+        ".ant-menu-submenu-title:has-text(\"资金管理\")"
+      ],
+      "pending_payment_pool": [
+        "text=付款池会计",
+        "span:has-text(\"付款池会计\")",
+        "a:has-text(\"付款池会计\")",
+        "div:has-text(\"付款池会计\")",
+        "[title=\"付款池会计\"]",
+        ".el-menu-item:has-text(\"付款池会计\")",
+        ".ant-menu-item:has-text(\"付款池会计\")"
+      ]
+    },
+    "FILTER": {
+      "date_from": [
+        "input[name=\"actualPaymentDateFrom\"]",
+        "#actualPaymentDateFrom input",
+        "#actualPaymentDateFrom",
+        "input[placeholder*=\"开始\"]",
+        "input[placeholder*=\"起始\"]",
+        "input[id*=\"DateFrom\"]"
+      ],
+      "date_to": [
+        "input[name=\"actualPaymentDateTo\"]",
+        "#actualPaymentDateTo input",
+        "#actualPaymentDateTo",
+        "input[placeholder*=\"结束\"]",
+        "input[id*=\"DateTo\"]"
+      ],
+      "business_source": ["select[name=\"sourceDocumentType\"]"],
+      "query_button": [
+        "#paymentFormSearch button#btn_query",
+        "form#paymentFormSearch button:has-text(\"查询\")",
+        ".searchResetDiv button#btn_query",
+        ".searchResetDiv button:has-text(\"查询\")",
+        "#paymentFormSearch button[type=\"submit\"]",
+        "button:has-text(\"搜索\")"
+      ],
+      "reset_button": [
+        "#paymentFormSearch button:has-text(\"重置\")",
+        ".searchResetDiv button:has-text(\"重置\")",
+        "form#paymentFormSearch button:has-text(\"重置\")",
+        "button:has-text(\"重置\")",
+        "button:has-text(\"清空\")"
+      ]
+    },
+    "TABLE": {
+      "pagination_info": [
+        ".pagination-info",
+        ".fixed-table-pagination .pagination-info",
+        "[class*=\"pagination-info\"]",
+        "text=/共\\s*\\d+\\s*条/",
+        "text=/总共\\s*\\d+\\s*条/",
+        ".el-pagination__total",
+        ".ant-pagination-total-text"
+      ],
+      "page_size_select": [
+        ".fixed-table-pagination .page-list select",
+        ".page-list select",
+        ".pagination-detail select",
+        "select[name=\"pageSize\"]",
+        "select[class*=\"page-size\"]"
+      ],
+      "table_rows_el": [
+        ".el-table__body-wrapper tbody tr",
+        ".ant-table-tbody tr",
+        "table tbody tr"
+      ],
+      "table_rows_ant": [
+        ".el-table__body-wrapper tbody tr",
+        ".ant-table-tbody tr",
+        "table tbody tr"
+      ],
+      "table_header": [
+        "#payment_table thead th",
+        "#payment_table th",
+        ".bootstrap-table thead th",
+        ".el-table__header-wrapper th",
+        ".ant-table-thead th",
+        "table thead th",
+        "[class*=\"table\"] [class*=\"header\"] th",
+        "[class*=\"table\"] [class*=\"header\"] td"
+      ],
+      "row_data_el": [
+        "#payment_table tbody tr:nth-child({row_index}) td",
+        ".el-table__body-wrapper tbody tr:nth-child({row_index}) td",
+        ".ant-table-tbody tr:nth-child({row_index}) td",
+        "table tbody tr:nth-child({row_index}) td"
+      ],
+      "next_page": [
+        ".page-next .page-link",
+        ".fixed-table-pagination .page-next .page-link",
+        "a:has-text(\"下一页\")",
+        "a:has-text(\"下 一 页\")",
+        ".el-pagination .btn-next",
+        ".ant-pagination-next .ant-pagination-item-link",
+        ".ant-pagination-next",
+        "button:has-text(\"下一页\")",
+        "button:has-text(\"下 一 页\")",
+        "button:has-text(\"Next\")",
+        "[class*=\"pagination\"] [class*=\"next\"]"
+      ],
+      "page_number": [
+        ".pagination .page-item:has-text(\"{page_num}\")",
+        ".fixed-table-pagination .page-item:has-text(\"{page_num}\")",
+        ".el-pagination .el-pager li.number:has-text(\"{page_num}\")",
+        ".ant-pagination-item:has-text(\"{page_num}\")",
+        "a:has-text(\"{page_num}\")"
+      ],
+      "page_jump_input": [
+        ".pagination-jump input.page-input",
+        ".fixed-table-pagination input.page-input",
+        ".el-pagination .el-pagination__jump input",
+        "[class*=\"pagination\"] input[class*=\"jump\"]",
+        "[class*=\"pagination\"] input[class*=\"goto\"]"
+      ],
+      "page_jump_button": [
+        ".pagination-jump .jump-go",
+        ".fixed-table-pagination .jump-go",
+        "a.jump-go",
+        "button:has-text(\"GO\")",
+        "button:has-text(\"Go\")",
+        "button:has-text(\"跳转\")",
+        ".el-pagination .el-pagination__jump button",
+        "[class*=\"pagination\"] button[class*=\"go\"]"
+      ]
+    },
+    "DIALOG": {
+      "close_button": [
+        "[class*=\"detail\"] [class*=\"close\"]",
+        "[class*=\"dialog\"] [class*=\"close\"]",
+        "[class*=\"modal\"] [class*=\"close\"]",
+        ".el-dialog__close",
+        ".el-dialog__headerbtn",
+        ".ant-modal-close",
+        ".ant-modal-close-btn",
+        "button[aria-label=\"Close\"]",
+        "button[aria-label=\"关闭\"]",
+        "[class*=\"close-btn\"]",
+        "[class*=\"closeBtn\"]"
+      ],
+      "detail_close": [
+        ".layui-layer-close",
+        ".layui-layer-setwin .layui-layer-close",
+        ".modal-dialog .close",
+        ".el-dialog__close",
+        ".ant-modal-close",
+        "button[aria-label=\"Close\"]",
+        "button[aria-label=\"关闭\"]"
+      ],
+      "overlay": [
+        ".el-overlay",
+        ".ant-modal-mask",
+        ".v-overlay",
+        ".el-dialog__wrapper"
+      ],
+      "recover_close": [
+        "[class*='close'], [class*='modal'] button, .el-dialog__close, .ant-modal-close"
+      ],
+      "recover_overlay": [
+        ".el-overlay",
+        ".ant-modal-mask",
+        ".v-overlay"
+      ]
+    },
+    "PRINT": {
+      "work_order_cell": [
+        "td:has-text(\"{document_no}\")",
+        ".el-table__body-wrapper td:has-text(\"{document_no}\")",
+        ".ant-table-tbody td:has-text(\"{document_no}\")",
+        "table tbody td:has-text(\"{document_no}\")",
+        "[class*=\"cell\"]:has-text(\"{document_no}\")"
+      ],
+      "work_order_row": [
+        ".el-table__body-wrapper tbody tr:has-text(\"{document_no}\")",
+        ".ant-table-tbody tr:has-text(\"{document_no}\")",
+        "table tbody tr:has-text(\"{document_no}\")"
+      ],
+      "verify_detail": [
+        ":text(\"{document_no}\")",
+        "[class*=\"detail\"] :text(\"{document_no}\")",
+        "[class*=\"dialog\"] :text(\"{document_no}\")",
+        "[class*=\"modal\"] :text(\"{document_no}\")"
+      ],
+      "process_title": [
+        "[class*=\"detail\"] [class*=\"title\"]",
+        "[class*=\"dialog\"] [class*=\"title\"]",
+        "[class*=\"modal\"] [class*=\"title\"]",
+        "[class*=\"process-title\"]",
+        "[class*=\"processTitle\"]",
+        "[class*=\"flow-title\"]",
+        "[class*=\"flowTitle\"]",
+        ".el-dialog__title",
+        ".ant-modal-title",
+        "h2",
+        "h3",
+        "[class*=\"title\"]:not(title)"
+      ],
+      "serial_number": [
+        "[class*=\"serial\"]",
+        "[class*=\"流水号\"]",
+        ".el-table__body-wrapper tbody td:nth-child(1)",
+        ".ant-table-tbody td:nth-child(1)"
+      ],
+      "select_serial": [
+        "td:has-text(\"{serial_no}\")",
+        "[class*=\"serial\"]:has-text(\"{serial_no}\")",
+        "[class*=\"row\"]:has-text(\"{serial_no}\")",
+        "tr:has-text(\"{serial_no}\")",
+        ":text(\"{serial_no}\")"
+      ],
+      "print_button": [
+        "button:has-text(\"打印\")",
+        "button:has-text(\"打 印\")",
+        "a:has-text(\"打印\")",
+        "[class*=\"print\"]",
+        "[class*=\"Print\"]",
+        ".el-button--primary:has-text(\"打印\")",
+        ".ant-btn-primary:has-text(\"打印\")",
+        "button[title=\"打印\"]",
+        "a[title=\"打印\"]"
+      ],
+      "printer_option": [
+        "option:has-text(\"{printer}\")",
+        "select option:has-text(\"{printer}\")",
+        "[class*=\"printer\"] :has-text(\"{printer}\")"
+      ],
+      "save_button": [
+        "button:has-text(\"保存\")",
+        "button:has-text(\"打印\")",
+        "button:has-text(\"Save\")",
+        "button:has-text(\"Print\")",
+        "[class*=\"print\"] button"
+      ],
+      "list_page_table": [
+        ".el-table__body-wrapper",
+        ".ant-table-tbody",
+        "table tbody",
+        "[class*=\"table\"]"
+      ],
+      "row_first_cell": [
+        "td:first-child",
+        "td:first-of-type",
+        "td:first-child",
+        "td:first",
+        "td:first-of-type",
+        "td:first-child",
+        "td:nth-child(1)",
+        "td"
+      ]
+    },
+    "ATTACHMENT": {
+      "attachment_area": [
+        ".attachment-list",
+        ".file-list",
+        ".enclosure-list",
+        "[class*='attachment']",
+        "[class*='enclosure']",
+        "[class*='file-list']"
+      ],
+      "invoice_area": [
+        ".invoice-list",
+        ".invoice-info",
+        "[class*='invoice']",
+        "[class*='receipt']"
+      ],
+      "attachment_link": [
+        "a[href]",
+        "button:has-text('下载')",
+        "span:has-text('下载')",
+        "[class*='download']",
+        "[class*='file-name']",
+        "[class*='file-item']"
+      ],
+      "detail_attachment_link": ["a[onclick*=\"oDownLoad\"]"],
+      "application_link": [
+        "a:has-text(\"{kw}\")",
+        "button:has-text(\"{kw}\")",
+        "span:has-text(\"{kw}\")",
+        "[onclick*=\"viewApply\"]",
+        "[onclick*=\"viewApplication\"]",
+        "[onclick*=\"applyDetail\"]"
+      ],
+      "fallback_download": [
+        "a[href*='download']",
+        "a[href*='attachment']",
+        "a[href*='file']",
+        "a[href*='invoice']",
+        "[class*='download']:visible",
+        "button:has-text('下载'):visible"
+      ],
+      "download_by_name": [
+        "a:has-text('{name}')",
+        "button:has-text('{name}')",
+        "span:has-text('{name}')",
+        "[title='{name}']"
+      ]
+    },
+    "COMMON": {
+      "body": ["body"],
+      "iframe": ["iframe"]
+    }
+  }
+}

@@ -1,0 +1,519 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+一对一核实脚本
+
+逐条打开198个合并PDF，验证：
+1. 文件存在性和大小
+2. 6级页面顺序正确性（凭证→回单→付款单→发票→附件→审批）
+3. 金额一致性（台账金额 vs PDF文本中的金额）
+4. 收款人一致性（台账收款人 vs PDF文本中的收款人）
+5. 单据编号一致性（台账单据编号 vs 文件名中的单据编号）
+
+输出核对台账Excel：output/合并PDF_{YYYYMMDD}/核对台账_{YYYYMMDD}.xlsx
+"""
+
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import fitz
+import openpyxl
+from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils import get_column_letter
+
+# 复用平台共享内核，取代下方内联 to_float 副本
+from utils.ledger_utils import to_float
+
+import config
+
+BASE_DIR = Path(__file__).resolve().parent
+OUTPUT_DIR = config.OUTPUT_DIR
+PAYMENT_ACCOUNT_DIR = config.PAYMENT_ACCOUNT_DIR
+
+# 颜色样式
+GREEN_FILL = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
+RED_FILL = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
+YELLOW_FILL = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
+HEADER_FONT = Font(bold=True, color="FFFFFF")
+HEADER_FILL = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+
+
+def load_ledger() -> list[dict]:
+    """读取台账，返回记录列表。"""
+    records = []
+    for excel_path in sorted(PAYMENT_ACCOUNT_DIR.glob("*.xlsx")):
+        wb = openpyxl.load_workbook(excel_path, read_only=True, data_only=True)
+        for sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            rows = list(ws.iter_rows(min_row=1, values_only=True))
+            if len(rows) < 4:
+                continue
+            headers = [str(h).strip() if h else "" for h in rows[2]]
+            for row in rows[3:]:
+                if not row or not row[0]:
+                    continue
+                first_cell = str(row[0]).strip() if row[0] else ""
+                if "小计" in first_cell or "合计" in first_cell or "总计" in first_cell:
+                    continue
+                record = {}
+                for i, h in enumerate(headers):
+                    if h and i < len(row):
+                        record[h] = row[i]
+                if not record.get("单据编号"):
+                    continue
+                record["_source_file"] = excel_path.name
+                records.append(record)
+        wb.close()
+    return records
+
+
+def classify_page(text: str) -> str:
+    """按页面第一行文本（标题行）判定类别。
+
+    6级顺序: 凭证(1) → 回单(2) → 付款单(3) → 发票(4) → 附件(5) → 审批流程(6)
+
+    判定规则（按优先级）:
+    - 第一行含"记账凭证" → 凭证
+    - 第一行含"回单" → 回单
+    - 第一行含"审批日志/审批历史/财务共享" → 审批流程（优先于付款单）
+    - 第一行以"付款单/合同付款单/差旅报销单/业务招待报销单"开头 → 付款单
+    - 文本含发票关键词 → 发票
+    - 其他 → 附件
+    """
+    if not text:
+        return "附件"
+    first_line = text.split("\n")[0].strip()
+    text_lower = text.lower()
+
+    # 凭证
+    if "记账凭证" in text or ("凭证" in text and "号凭证" in text):
+        return "凭证"
+
+    # 银行回单
+    if "回单" in first_line or "收付款业务回单" in first_line:
+        return "回单"
+    if "国内支付业务付款回单" in text and "记账凭证" not in text:
+        return "回单"
+
+    # 付款单优先于审批流程（首行是业务类型标题）
+    PAYMENT_FIRST = ("合同付款单", "差旅报销单", "业务招待报销单",
+                     "合同分摊付款单", "付款单")
+    if any(first_line == kw or first_line.startswith(kw) for kw in PAYMENT_FIRST):
+        return "付款单"
+
+    # 审批流程（首行即审批标识）
+    APPROVAL_FIRST = ("审批日志", "审批历史", "财务共享")
+    if any(kw in first_line for kw in APPROVAL_FIRST):
+        return "审批流程"
+    if "审批日志" in text or "审批历史" in text:
+        return "审批流程"
+
+    # 发票
+    if any(kw in text_lower for kw in ("发票", "增值税", "完税", "税收",
+            "invoice", "电子发票", "销项", "进项", "纳税", "开票", "冲红")):
+        return "发票"
+    if "收据" in text:
+        return "发票"
+
+    return "附件"
+
+
+def verify_page_order(doc: fitz.Document) -> tuple[bool, list[str]]:
+    """验证页面顺序是否为 凭证→回单→付款单→发票→附件→审批。
+    返回 (是否有序, 各页类别列表)。
+    """
+    page_categories = []
+    for i in range(doc.page_count):
+        text = doc[i].get_text()
+        cat = classify_page(text)
+        page_categories.append(cat)
+
+    # 理想顺序的优先级映射
+    priority = {"凭证": 1, "回单": 2, "付款单": 3, "发票": 4, "附件": 5, "审批流程": 6}
+
+    # 检查是否按优先级非递减排列
+    is_ordered = True
+    prev_priority = 0
+    for cat in page_categories:
+        p = priority.get(cat, 5)  # 未知归入附件
+        if p < prev_priority:
+            is_ordered = False
+            break
+        prev_priority = p
+
+    return is_ordered, page_categories
+
+
+def extract_amounts_from_pdf(doc: fitz.Document) -> list[float]:
+    """从PDF全文中提取所有金额数字。"""
+    full_text = ""
+    for i in range(doc.page_count):
+        full_text += doc[i].get_text()
+
+    # 匹配各种金额格式: 1,700.00 / 1700.00 / 1700 / 1,700
+    amounts = set()
+    for m in re.finditer(r'(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)', full_text):
+        try:
+            val = float(m.group(1).replace(",", ""))
+            if val > 0.01:  # 排除0
+                amounts.add(val)
+        except ValueError:
+            pass
+
+    return sorted(amounts, reverse=True)
+
+
+def extract_payees_from_pdf(doc: fitz.Document) -> set[str]:
+    """从PDF中提取可能的收款人名称（中文公司名/人名）。"""
+    full_text = ""
+    for i in range(doc.page_count):
+        full_text += doc[i].get_text()
+
+    # 提取"收款人名称:"后面的文本
+    payees = set()
+    for m in re.finditer(r'收款人名称[:：]\s*([^\n\r]{2,50})', full_text):
+        payees.add(m.group(1).strip())
+
+    # 提取"收款人:"后面的文本
+    for m in re.finditer(r'收款人[:：]\s*([^\n\r]{2,50})', full_text):
+        payees.add(m.group(1).strip())
+
+    return payees
+
+
+def main():
+    print("=" * 70)
+    print("  一对一核实 — 198条记录逐条验证")
+    print("=" * 70)
+
+    start_time = datetime.now()
+    date_str = start_time.strftime("%Y%m%d")
+
+    # 1. 加载台账
+    print("\n📋 加载台账...")
+    records = load_ledger()
+    print(f"   台账记录: {len(records)} 条")
+
+    # 2. 准备输出
+    merge_dir = OUTPUT_DIR / f"合并PDF_{date_str}"
+    if not merge_dir.exists():
+        # 尝试找到最新的合并目录
+        dirs = sorted(OUTPUT_DIR.glob("合并PDF_*"), reverse=True)
+        if dirs:
+            merge_dir = dirs[0]
+            date_str = merge_dir.name.replace("合并PDF_", "")
+        else:
+            print("❌ 未找到合并PDF目录")
+            sys.exit(1)
+
+    print(f"   合并目录: {merge_dir}")
+
+    # 3. 逐条核实
+    print(f"\n🔍 开始逐条核实 {len(records)} 条记录...")
+
+    results = []
+
+    for i, record in enumerate(records, 1):
+        doc_no = str(record.get("单据编号", "")).strip()
+        project = str(record.get("项目名称", "")).strip()
+        source = str(record.get("业务来源", "")).strip()
+        payee = str(record.get("收款人", "")).strip()
+        amount = to_float(record.get("付款金额(元)", record.get("付款金额", 0)))
+
+        prefix = f"[{i}/{len(records)}]"
+
+        # 找到对应的合并PDF
+        pdf_files = list(merge_dir.glob(f"*_{doc_no}.pdf"))
+        if not pdf_files:
+            results.append({
+                "doc_no": doc_no, "project": project, "source": source,
+                "payee": payee, "amount": amount,
+                "file_exists": False, "file_name": "",
+                "file_size_kb": 0, "page_count": 0,
+                "page_order_ok": False, "page_order_detail": "文件未找到",
+                "amount_match": False, "amount_detail": "文件未找到",
+                "payee_match": False, "payee_detail": "文件未找到",
+                "doc_no_match": False,
+                "overall": "❌文件缺失",
+            })
+            if i % 20 == 0 or i <= 3:
+                print(f"{prefix} {doc_no} ❌ 文件未找到")
+            continue
+
+        pdf_path = pdf_files[0]
+        file_size_kb = round(pdf_path.stat().st_size / 1024, 1)
+
+        # 打开PDF
+        try:
+            doc = fitz.open(str(pdf_path))
+        except Exception as e:
+            results.append({
+                "doc_no": doc_no, "project": project, "source": source,
+                "payee": payee, "amount": amount,
+                "file_exists": True, "file_name": pdf_path.name,
+                "file_size_kb": file_size_kb, "page_count": 0,
+                "page_order_ok": False, "page_order_detail": f"打开失败: {e}",
+                "amount_match": False, "amount_detail": "打开失败",
+                "payee_match": False, "payee_detail": "打开失败",
+                "doc_no_match": True,
+                "overall": "❌打开失败",
+            })
+            print(f"{prefix} {doc_no} ❌ 打开失败: {e}")
+            continue
+
+        page_count = doc.page_count
+
+        # 验证1: 页面顺序
+        order_ok, page_cats = verify_page_order(doc)
+        # 生成页面顺序摘要（前10页）
+        order_detail = " | ".join(f"P{i+1}:{c}" for i, c in enumerate(page_cats[:10]))
+        if page_count > 10:
+            order_detail += f" | ... (共{page_count}页)"
+
+        # 验证2: 金额一致性
+        pdf_amounts = extract_amounts_from_pdf(doc)
+        amount_match = False
+        amount_detail = ""
+        if amount > 0:
+            # 检查台账金额是否出现在PDF中（允许小数点差异）
+            for pa in pdf_amounts:
+                if abs(pa - amount) < 0.01:
+                    amount_match = True
+                    break
+            if not amount_match:
+                # 尝试整数匹配
+                for pa in pdf_amounts:
+                    if abs(pa - round(amount)) < 1:
+                        amount_match = True
+                        break
+            if amount_match:
+                amount_detail = f"台账{amount:.2f}元 在PDF中找到"
+            else:
+                # 找最接近的金额
+                closest = min(pdf_amounts, key=lambda x: abs(x - amount)) if pdf_amounts else 0
+                amount_detail = f"台账{amount:.2f}元 PDF中最接近={closest:.2f}"
+        else:
+            amount_detail = "台账金额为0"
+
+        # 验证3: 收款人一致性
+        pdf_payees = extract_payees_from_pdf(doc)
+        payee_match = False
+        payee_detail = ""
+        if payee:
+            # 检查台账收款人是否出现在PDF中
+            if payee in str(pdf_payees):
+                payee_match = True
+            else:
+                # 模糊匹配：收款人的前4个字符
+                short_payee = payee[:4] if len(payee) >= 4 else payee
+                full_text = ""
+                for j in range(min(doc.page_count, 5)):
+                    full_text += doc[j].get_text()
+                if short_payee in full_text:
+                    payee_match = True
+
+            if payee_match:
+                payee_detail = f"台账[{payee[:20]}] 在PDF中找到"
+            else:
+                payee_detail = f"台账[{payee[:20]}] PDF中未找到"
+        else:
+            payee_detail = "台账收款人为空"
+
+        # 验证4: 单据编号一致性（文件名中包含台账单据编号）
+        doc_no_match = doc_no in pdf_path.name
+
+        doc.close()
+
+        # 综合判定
+        all_ok = (order_ok and amount_match and payee_match and doc_no_match
+                  and file_size_kb > 1 and page_count > 0)
+
+        if all_ok:
+            overall = "✅全部通过"
+        else:
+            issues = []
+            if not order_ok:
+                issues.append("页面顺序异常")
+            if not amount_match:
+                issues.append("金额不匹配")
+            if not payee_match:
+                issues.append("收款人不匹配")
+            if not doc_no_match:
+                issues.append("单据编号不匹配")
+            if page_count == 0:
+                issues.append("空PDF")
+            overall = "⚠️" + ";".join(issues) if issues else "⚠️"
+
+        results.append({
+            "doc_no": doc_no, "project": project, "source": source,
+            "payee": payee, "amount": amount,
+            "file_exists": True, "file_name": pdf_path.name,
+            "file_size_kb": file_size_kb, "page_count": page_count,
+            "page_order_ok": order_ok, "page_order_detail": order_detail,
+            "amount_match": amount_match, "amount_detail": amount_detail,
+            "payee_match": payee_match, "payee_detail": payee_detail,
+            "doc_no_match": doc_no_match,
+            "overall": overall,
+        })
+
+        if i % 20 == 0 or i <= 3 or not all_ok:
+            status_icon = "✅" if all_ok else "⚠️"
+            print(f"{prefix} {doc_no} {page_count}页 {file_size_kb}KB {status_icon}")
+
+    # 4. 生成核对台账Excel
+    print("\n📊 生成核对台账...")
+    excel_path = merge_dir / f"核对台账_{date_str}.xlsx"
+    generate_excel(results, excel_path)
+    print(f"   ✅ {excel_path}")
+
+    # 5. 汇总报告
+    elapsed = (datetime.now() - start_time).total_seconds()
+    total = len(results)
+    file_exists = sum(1 for r in results if r["file_exists"])
+    order_ok = sum(1 for r in results if r["page_order_ok"])
+    amount_ok = sum(1 for r in results if r["amount_match"])
+    payee_ok = sum(1 for r in results if r["payee_match"])
+    doc_no_ok = sum(1 for r in results if r["doc_no_match"])
+    all_pass = sum(1 for r in results if r["overall"] == "✅全部通过")
+
+    print("\n" + "=" * 70)
+    print("  一对一核实报告 — 运行摘要")
+    print("=" * 70)
+    print(f"  总记录数:       {total}")
+    print(f"  文件存在:       {file_exists}/{total} ({file_exists/total*100:.1f}%)")
+    print(f"  ✅全部通过:     {all_pass}/{total} ({all_pass/total*100:.1f}%)")
+    print(f"  ────────────────────────")
+    print(f"  页面顺序正确:   {order_ok}/{total} ({order_ok/total*100:.1f}%)")
+    print(f"  金额一致:       {amount_ok}/{total} ({amount_ok/total*100:.1f}%)")
+    print(f"  收款人一致:     {payee_ok}/{total} ({payee_ok/total*100:.1f}%)")
+    print(f"  单据编号一致:   {doc_no_ok}/{total} ({doc_no_ok/total*100:.1f}%)")
+    print(f"  ────────────────────────")
+    print(f"  核对台账:       {excel_path.name}")
+    print(f"  耗时:           {elapsed:.1f}秒")
+    print("=" * 70)
+
+    # 打印不通过的记录详情
+    failed = [r for r in results if r["overall"] != "✅全部通过"]
+    if failed:
+        print(f"\n⚠️ 未通过记录 ({len(failed)}条):")
+        for r in failed:
+            print(f"  {r['doc_no']} | {r['overall']}")
+            if not r["page_order_ok"]:
+                print(f"    页面顺序: {r['page_order_detail'][:80]}")
+            if not r["amount_match"]:
+                print(f"    金额: {r['amount_detail']}")
+            if not r["payee_match"]:
+                print(f"    收款人: {r['payee_detail']}")
+
+
+def generate_excel(results: list[dict], output_path: Path):
+    """生成核对台账Excel。"""
+    wb = openpyxl.Workbook()
+
+    # Sheet1: 核对明细
+    ws = wb.active
+    ws.title = "核对明细"
+
+    headers = [
+        "序号", "单据编号", "项目名称", "业务来源", "收款人", "台账金额(元)",
+        "文件存在", "文件名", "文件大小(KB)", "总页数",
+        "页面顺序", "页面顺序详情",
+        "金额一致", "金额详情",
+        "收款人一致", "收款人详情",
+        "单据编号一致", "综合结果",
+    ]
+
+    for col, h in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=col, value=h)
+        cell.font = HEADER_FONT
+        cell.fill = HEADER_FILL
+        cell.alignment = Alignment(horizontal="center")
+
+    for idx, r in enumerate(results, 1):
+        row = idx + 1
+        ws.cell(row=row, column=1, value=idx)
+        ws.cell(row=row, column=2, value=r["doc_no"])
+        ws.cell(row=row, column=3, value=r["project"])
+        ws.cell(row=row, column=4, value=r["source"])
+        ws.cell(row=row, column=5, value=r["payee"])
+        ws.cell(row=row, column=6, value=r["amount"])
+
+        ws.cell(row=row, column=7, value="✅" if r["file_exists"] else "❌")
+        ws.cell(row=row, column=8, value=r["file_name"])
+        ws.cell(row=row, column=9, value=r["file_size_kb"])
+        ws.cell(row=row, column=10, value=r["page_count"])
+
+        ws.cell(row=row, column=11, value="✅" if r["page_order_ok"] else "⚠️")
+        ws.cell(row=row, column=12, value=r["page_order_detail"])
+
+        ws.cell(row=row, column=13, value="✅" if r["amount_match"] else "❌")
+        ws.cell(row=row, column=14, value=r["amount_detail"])
+
+        ws.cell(row=row, column=15, value="✅" if r["payee_match"] else "❌")
+        ws.cell(row=row, column=16, value=r["payee_detail"])
+
+        ws.cell(row=row, column=17, value="✅" if r["doc_no_match"] else "❌")
+        ws.cell(row=row, column=18, value=r["overall"])
+
+        # 颜色填充
+        for col, val in [(7, r["file_exists"]), (11, r["page_order_ok"]),
+                         (13, r["amount_match"]), (15, r["payee_match"]),
+                         (17, r["doc_no_match"])]:
+            cell = ws.cell(row=row, column=col)
+            if val:
+                cell.fill = GREEN_FILL
+            else:
+                cell.fill = RED_FILL
+
+        overall_cell = ws.cell(row=row, column=18)
+        if r["overall"] == "✅全部通过":
+            overall_cell.fill = GREEN_FILL
+        else:
+            overall_cell.fill = YELLOW_FILL
+
+    col_widths = [5, 22, 18, 16, 28, 12, 8, 50, 12, 8, 8, 60, 8, 35, 8, 35, 8, 15]
+    for i, w in enumerate(col_widths, 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws.freeze_panes = "B2"
+
+    # Sheet2: 统计汇总
+    ws2 = wb.create_sheet("统计汇总")
+    total = len(results)
+    stats = [
+        ["核对汇总", ""],
+        ["总记录数", total],
+        ["文件存在", f'{sum(1 for r in results if r["file_exists"])}/{total}'],
+        ["✅全部通过", f'{sum(1 for r in results if r["overall"] == "✅全部通过")}/{total}'],
+        ["", ""],
+        ["分项检查", ""],
+        ["页面顺序正确", f'{sum(1 for r in results if r["page_order_ok"])}/{total} ({sum(1 for r in results if r["page_order_ok"])/total*100:.1f}%)'],
+        ["金额一致", f'{sum(1 for r in results if r["amount_match"])}/{total} ({sum(1 for r in results if r["amount_match"])/total*100:.1f}%)'],
+        ["收款人一致", f'{sum(1 for r in results if r["payee_match"])}/{total} ({sum(1 for r in results if r["payee_match"])/total*100:.1f}%)'],
+        ["单据编号一致", f'{sum(1 for r in results if r["doc_no_match"])}/{total} ({sum(1 for r in results if r["doc_no_match"])/total*100:.1f}%)'],
+        ["", ""],
+        ["页面分类统计", ""],
+    ]
+
+    # 统计首页类别分布
+    from collections import Counter
+    first_pages = Counter()
+    for r in results:
+        if r["page_order_detail"]:
+            m = re.match(r"P1:(\S+)", r["page_order_detail"])
+            if m:
+                first_pages[m.group(1)] += 1
+    for cat, count in first_pages.most_common():
+        stats.append([f"首页为{cat}", f"{count}条"])
+
+    for row in stats:
+        ws2.append(row)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(str(output_path))
+    wb.close()
+
+
+if __name__ == "__main__":
+    main()

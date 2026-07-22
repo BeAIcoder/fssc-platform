@@ -1,0 +1,53 @@
+# 平台分阶段调度配置 —— run_platform.py 的唯一真相源
+# 设计原则：入口不重写子系统，只声明"有哪些 stage、按什么顺序、哪些启用"，
+# 然后依次 subprocess 调起现有根脚本。改平台组成 = 改这个文件，不动代码。
+
+[settings]
+# 唯一真源护栏：运行前预检 output/ 下不得存在 V1(bip_voucher_match.json)
+require_v2_only = true
+# 任一 stage 失败时是否继续后续 stage（默认遇错即停）
+keep_going = false
+
+# 各 stage 按数组顺序执行（enabled=false 的会被跳过）
+# 说明：fssc 需浏览器+凭据，默认关闭；其余为离线三源合并校验链。
+[[stage]]
+name = "bip-match"
+script = "bip_match_v2.py"
+enabled = true
+description = "BIP 凭证四层校验匹配，产出 V2 唯一真源"
+
+[[stage]]
+name = "bip-print"
+script = "bip_print_final.py"
+enabled = true
+description = "按 V2 真源打印 BIP 凭证 PDF"
+
+[[stage]]
+name = "receipts"
+script = "match_and_verify.py"
+enabled = true
+description = "银行回单匹配与校验"
+
+[[stage]]
+name = "merge"
+script = "merge_abc.py"
+enabled = true
+description = "ABC 三源（FSSC附件/BIP凭证/银行回单）合并"
+
+[[stage]]
+name = "fix"
+script = "fix_vouchers_and_receipts.py"
+enabled = true
+description = "回单去重与凭证修正"
+
+[[stage]]
+name = "verify"
+script = "verify_abc.py"
+enabled = true
+description = "一对一一致性校验"
+
+[[stage]]
+name = "fssc"
+script = "main.py"
+enabled = false
+description = "FSSC 门户附件下载（需浏览器+凭据，默认关闭）"
