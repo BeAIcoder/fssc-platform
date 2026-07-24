@@ -1,18 +1,29 @@
-# 做妖审计资料合并工具 - 可复现运行依赖
-# 安装：C:/Users/liuzq/.workbuddy/binaries/python/envs/default/Scripts/pip install -r requirements.txt
-# 浏览器：该 venv 装完后执行  playwright install chromium
-# 注：Pillow / PyMuPDF 已在受管 venv 预装，此处声明以保证可复现（不强制降级）。
+# FSSC 财务自动化系统 - 运行时依赖
+# 安装：pip install -r requirements.txt
+# 浏览器：安装完后执行 playwright install chromium
 
+# 浏览器自动化
 playwright>=1.40
-pytest>=7.4
-pytest-asyncio>=0.23
+
+# 数据处理
+pandas>=2.0
 openpyxl>=3.1
+
+# PDF 处理
+PyMuPDF>=1.24
+pypdf>=4.0
+reportlab>=4.0
+
+# 图像处理
+Pillow>=10.0
+
+# OCR 验证码识别
+ddddocr>=1.4
+
+# HTTP 客户端
 aiohttp>=3.9
 requests>=2.31
-reportlab>=4.0
-python-docx>=1.1
+
+# 配置与文档
 python-dotenv>=1.0
-pandas>=2.0
-pypdf>=4.0
-PyMuPDF>=1.24
-Pillow>=10.0
+python-docx>=1.1

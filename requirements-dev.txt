@@ -1,0 +1,13 @@
+# FSSC 财务自动化系统 - 开发与测试依赖
+# 安装：pip install -r requirements-dev.txt
+
+# 先安装运行时依赖
+-r requirements.txt
+
+# 测试框架
+pytest>=7.4
+pytest-asyncio>=0.23
+
+# 代码质量（可选）
+# flake8>=6.0
+# mypy>=1.5
