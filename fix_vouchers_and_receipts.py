@@ -101,7 +101,7 @@ def build_bip_index() -> dict:
                 lv = item.get("会计凭证号_台账")
                 if lv:
                     try: vn = f"记-{int(float(lv))}"
-                    except: pass
+                    except Exception as e: print(f"  ⚠️ 解析凭证号失败 '{lv}': {e}")
             idx[doc] = {
                 "book": item.get("账簿简称", ""),
                 "period": item.get("期间", ""),
@@ -247,7 +247,7 @@ def tof(val) -> float:
         if val is None: return 0.0
         if isinstance(val, (int, float)): return float(val)
         return float(str(val).replace(",", "").replace("元", "").strip())
-    except: return 0.0
+    except Exception as e: print(f"  ⚠️ 数值转换失败 '{val}': {e}"); return 0.0
 
 
 def sf(name: str, mx=30) -> str:

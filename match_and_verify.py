@@ -192,7 +192,8 @@ class AutoVerifier:
         for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y年%m月%d日"):
             try:
                 return datetime.strptime(s.strip(), fmt)
-            except:
+            except Exception as e:
+                print(f"  ⚠️ 日期解析失败 '{s.strip()}': {e}")
                 continue
         return None
 

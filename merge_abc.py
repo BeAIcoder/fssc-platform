@@ -675,7 +675,7 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                 d = fitz.open(str(pf))
                 pay_hashes.add(hashlib.sha256((d[0].get_text() or "")[:500].encode()).hexdigest())
                 d.close()
-            except: pass
+            except Exception as e: print(f"  ⚠️ 计算PAYMENT哈希失败: {e}")
         deduped = []
         for af in result["APPROVAL"]:
             keep = True
@@ -685,7 +685,7 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                 d.close()
                 if ah in pay_hashes:
                     keep = False  # 首页与PAYMENT相同→重复
-            except: pass
+            except Exception as e: print(f"  ⚠️ 计算APPROVAL哈希失败: {e}")
             if keep:
                 deduped.append(af)
         result["APPROVAL"] = deduped
@@ -700,7 +700,7 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                 d = fitz.open(str(pf))
                 pay_hashes.add(hashlib.sha256((d[0].get_text() or "")[:500].encode()).hexdigest())
                 d.close()
-            except: pass
+            except Exception as e: print(f"  ⚠️ 计算PAYMENT哈希失败(records): {e}")
         # 第二轮: 检查APPROVAL内部重复 + 移除与PAYMENT相同的
         deduped2 = []
         seen_app_hashes = set()
@@ -802,7 +802,8 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                     doc = fitz.open(str(print_pdf))
                     pc = doc.page_count
                     doc.close()
-                except:
+                except Exception as e:
+                    print(f"  ⚠️ 打开print_文件失败 {print_pdf}: {e}")
                     pc = 1
                 if pc > 1:
                     _, approval_pdf = split_print_pdf(print_pdf)
@@ -823,7 +824,7 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                 d.close()
                 if text.strip():
                     pay_hashes.add(hashlib.sha256(text.encode()).hexdigest())
-            except: pass
+            except Exception as e: print(f"  ⚠️ 计算PAYMENT哈希失败(最终去重): {e}")
         deduped_app = []
         for af in result["APPROVAL"]:
             keep = True
@@ -833,8 +834,8 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                 d.close()
                 if text.strip() and hashlib.sha256(text.encode()).hexdigest() in pay_hashes:
                     # 只去重首页内容完全相同的(单页print_的payment+approval是同一文件→保留)
-                    keep = False
-            except: pass
+                        keep = False
+            except Exception as e: print(f"  ⚠️ 计算APPROVAL哈希失败(最终去重): {e}")
             if keep:
                 deduped_app.append(af)
         if deduped_app:  # 去重后为空才不加，否则保留
