@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional, Protocol, runtime_checkable
 
 
 # 账簿全称→简称映射（用于PDF内容验证）
@@ -40,3 +41,19 @@ class VoucherRecord:
     def legacy_save_name(self) -> str:
         """旧格式文件名（无账簿前缀，用于向后兼容断点续打）"""
         return f"{self.period}_{self.voucher_no}".replace("/", "_")
+
+
+@runtime_checkable
+class BIPPrinterProtocol(Protocol):
+    """BIP Printer Mixin 共享状态协议。"""
+
+    main_page: "Page"
+    context: "BrowserContext"
+    browser: "Browser"
+    playwright: "Playwright"
+    headless: bool
+    _frame_cache: Optional["Frame"]
+    _frame_cache_page: Optional["Page"]
+    _period_filter: str
+    _search_interceptor_registered: bool
+    _precise_rangeperiod: str

@@ -26,25 +26,18 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sys
 from typing import Optional
 
-from dotenv import load_dotenv
 from playwright.async_api import async_playwright, Page, Frame, Browser, BrowserContext, Playwright
 
-# ── 环境配置 ──
-load_dotenv(override=True)
+# ── 环境配置（config.py 在导入时已调用 load_dotenv）──
+import config
+from secrets_manager import decrypt_env
 
 BIP_URL = os.getenv("BIP_URL", "https://REDACTED_DOMAIN:18021/#/")
-BIP_USERNAME = os.getenv("BIP_USERNAME", "REDACTED_PHONE")
-BIP_PASSWORD = os.getenv("BIP_PASSWORD")
-if not BIP_PASSWORD:
-    raise RuntimeError(
-        "缺少环境变量 BIP_PASSWORD，请在项目根目录 .env 中配置；"
-        "已移除硬编码默认密码（原 'REDACTED_PASSWORD'），禁止再写回源码。"
-    )
-
-import config
+BIP_USERNAME = decrypt_env("BIP_USERNAME", "")
+BIP_PASSWORD = decrypt_env("BIP_PASSWORD", "")
+# 凭据校验延迟到 setup() 中执行（_validate_bip_credentials）
 from bip_printer.models import VoucherRecord, BOOK_SHORT_MAP as _BOOK_SHORT_MAP
 from bip_printer.constants import (
     VOUCHER_KEYWORDS, BILLCODE_SELECTORS, SEARCH_SELECTORS, PRINT_SELECTORS,
@@ -63,10 +56,8 @@ MATCH_FILE = config.V2_MATCH_FILE
 PDF_DIR = config.BIP_PDF_DIR
 PDF_DIR.mkdir(parents=True, exist_ok=True)
 
-# ── 加载匹配数据（薄壳）──
-def _load_matched_vouchers():
-    from bip_printer.utils import load_matched_vouchers
-    return load_matched_vouchers(MATCH_FILE)
+# ── 加载匹配数据（委托给 printing.py 中的同名函数）──
+from bip_printer.printing import _load_matched_vouchers  # noqa: E402
 
 
 # ── BIPPrinter 主类（继承 3 个 mixin，仅保留初始化和静态方法）──

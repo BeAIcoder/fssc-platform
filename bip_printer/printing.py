@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shutil
 import time
 import traceback
 from pathlib import Path
@@ -18,6 +19,19 @@ import config
 from bip_printer.models import VoucherRecord, BOOK_SHORT_MAP as _BOOK_SHORT_MAP
 from bip_printer.constants import (
     PRINT_SELECTORS,
+    BIP_PAGE_LIMIT,
+    SLEEP_AFTER_PAGE_TURN,
+    SLEEP_AFTER_SEARCH,
+    SLEEP_AFTER_PRINT_CLICK,
+    SLEEP_AFTER_SELECT_ALL,
+    BATCH_PDF_TIMEOUT_MIN,
+    BATCH_PDF_TIMEOUT_PER_VOUCHER,
+    DISK_SPACE_WARN_BYTES,
+    DISK_SPACE_CRITICAL_BYTES,
+    PDF_DOWNLOAD_TIMEOUT_S,
+    PAGE_NAVIGATE_WAIT_S,
+    BATCH_PRINT_WAIT_S,
+    SINGLE_VOUCHER_MAX_RETRIES,
 )
 from bip_printer.utils import (
     extract_number as _extract_number,
@@ -657,9 +671,9 @@ class BIPPrintingMixin:
                     pass
 
         try:
-            await asyncio.wait_for(pdf_captured.wait(), timeout=60)  # 等待PDF下载
+            await asyncio.wait_for(pdf_captured.wait(), timeout=PDF_DOWNLOAD_TIMEOUT_S)  # 等待PDF下载
         except asyncio.TimeoutError:
-            _log("PDF拦截/下载超时(60s)，尝试点击预览页下载按钮...", "WARN")
+            _log(f"PDF拦截/下载超时({PDF_DOWNLOAD_TIMEOUT_S}s)，尝试点击预览页下载按钮...", "WARN")
             # 关键修复：在预览页面中点击"下载"按钮触发PDF下载
             if preview_page:
                 try:
@@ -833,8 +847,8 @@ class BIPPrintingMixin:
         print(f"处理: {voucher.period} #{voucher.voucher_no}")
         print(f"{'─' * 70}")
 
-        # 搜索+打印，最多重试3次
-        for attempt in range(3):
+        # 搜索+打印，最多重试N次
+        for attempt in range(SINGLE_VOUCHER_MAX_RETRIES):
             # 获取当前frame（每次重试都刷新）
             self._frame_cache = None
             self._frame_cache_page = None
@@ -902,6 +916,101 @@ class BIPPrintingMixin:
 
         return False
 
+    # ── 分页导航辅助 ──
+
+    async def _get_pagination_info(self, frame: Frame) -> dict:
+        """获取BIP表格分页信息：总行数、当前页、每页行数。
+
+        BIP分页栏通常显示 "共 N 条" 或有 pagination 组件。
+        """
+        try:
+            info = await frame.evaluate("""() => {
+                // 策略1: 查找 "共 N 条" 文本
+                const allEls = document.querySelectorAll('*');
+                let totalRows = 0;
+                for (const el of allEls) {
+                    if (el.children.length > 3) continue;
+                    const t = (el.innerText || '').trim();
+                    const m = t.match(/共\\s*(\\d+)\\s*条/);
+                    if (m && el.offsetWidth > 0) {
+                        totalRows = parseInt(m[1]);
+                        break;
+                    }
+                }
+
+                // 策略2: 通过checkbox数量估算当前页行数
+                const cbs = document.querySelectorAll('input[type="checkbox"]');
+                const currentPageRows = Math.max(0, cbs.length - 1);
+
+                // 策略3: 查找分页组件中的总页数
+                let totalPages = 1;
+                const pageItems = document.querySelectorAll('[class*="pagination"] li, [class*="pager"] li, .wui-pagination-item');
+                if (pageItems.length > 0) {
+                    const lastPage = pageItems[pageItems.length - 1];
+                    const n = parseInt((lastPage.innerText || '').trim());
+                    if (n > 0) totalPages = n;
+                }
+
+                return {totalRows, currentPageRows, totalPages};
+            }""")
+            return info or {"totalRows": 0, "currentPageRows": 0, "totalPages": 1}
+        except Exception:
+            return {"totalRows": 0, "currentPageRows": 0, "totalPages": 1}
+
+    async def _goto_next_page(self, frame: Frame) -> str:
+        """点击BIP表格的"下一页"按钮，翻到下一页。
+
+        Returns:
+            "success"   - 翻页成功
+            "last_page" - 已到最后一页（下一页按钮不可用/不存在）
+            "failed"    - 翻页过程中发生异常/超时
+        """
+        try:
+            result = await frame.evaluate("""() => {
+                // 策略1: 查找 "下一页" 按钮
+                const btns = document.querySelectorAll('button, a, li, span');
+                for (const b of btns) {
+                    const t = (b.innerText || b.title || b.getAttribute('aria-label') || '').trim();
+                    if ((t === '下一页' || t === '>' || t === '›' || t === 'Next')
+                        && b.offsetWidth > 0
+                        && !b.disabled
+                        && !b.classList.contains('disabled')) {
+                        b.click();
+                        return {clicked: true, method: 'text'};
+                    }
+                }
+
+                // 策略2: 查找 pagination 中的 next 按钮
+                const nextSelectors = [
+                    '[class*="pagination"] [class*="next"]',
+                    '[class*="pager"] [class*="next"]',
+                    '.wui-pagination-next',
+                    '[class*="pagination"] li:last-child',
+                    'button[class*="next"]',
+                    '[aria-label="next"]',
+                    '[title="下一页"]',
+                ];
+                for (const sel of nextSelectors) {
+                    const el = document.querySelector(sel);
+                    if (el && el.offsetWidth > 0 && !el.classList.contains('disabled')) {
+                        el.click();
+                        return {clicked: true, method: sel};
+                    }
+                }
+
+                return {clicked: false};
+            }""")
+            if result and result.get("clicked"):
+                _log(f"翻页成功 ({result.get('method', '')})", "INFO")
+                await asyncio.sleep(PAGE_NAVIGATE_WAIT_S)  # 等待新页面数据加载
+                return "success"
+            else:
+                _log("已到最后一页：未找到可用的下一页按钮", "INFO")
+                return "last_page"
+        except Exception as e:
+            _log(f"翻页失败: {e}", "WARN")
+            return "failed"
+
     # ── 主流程：打印所有凭证 ──
 
     async def _process_period_batch(self, frame, page, vouchers: list, period: str, book_key: str) -> dict:
@@ -909,6 +1018,14 @@ class BIPPrintingMixin:
         
         比逐凭证处理快 10-20 倍（省去 N-1 次搜索+打印+下载）。"""
         result = {"success": 0, "failed": 0, "skipped": 0}
+        
+        # 0. 磁盘空间检查
+        disk_free = shutil.disk_usage(str(PDF_DIR)).free
+        if disk_free < DISK_SPACE_CRITICAL_BYTES:
+            raise RuntimeError(
+                f"磁盘剩余空间不足 ({disk_free // 1024 // 1024}MB < 100MB)，无法继续打印")
+        if disk_free < DISK_SPACE_WARN_BYTES:
+            _log(f"⚠️ 磁盘剩余空间较低: {disk_free // 1024 // 1024}MB < 500MB", "WARN")
         
         # 1. 筛选出缺失的凭证
         pending = []
@@ -959,9 +1076,10 @@ class BIPPrintingMixin:
             result["failed"] += len(pending)
             return result
         
-        await asyncio.sleep(2)
+        await asyncio.sleep(SLEEP_AFTER_SEARCH)
         
         # 3. 检查返回行数
+        cb_count = 0
         try:
             cb_count = await frame.evaluate("""() => {
                 const cbs = document.querySelectorAll('input[type="checkbox"]');
@@ -979,13 +1097,65 @@ class BIPPrintingMixin:
         except Exception:
             pass
         
-        # 4. 打印 & 下载多页PDF
+        # 4. 分页批量打印（修复：BIP全选只选当前页≤BIP_PAGE_LIMIT条，需逐页打印后合并）
         batch_name = f"{book_key}_{period}_BATCH"
         batch_path = PDF_DIR / f"{batch_name}.pdf"
-        
-        # 使用print_voucher的打印+下载逻辑，但不提取单页
-        pdf_bytes = await self._print_and_download_batch(frame, page, batch_name)
-        
+
+        pagination = await self._get_pagination_info(frame)
+        total_rows = pagination.get("totalRows", 0) or cb_count
+        needs_pagination = total_rows > BIP_PAGE_LIMIT
+
+        if needs_pagination:
+            _log(f"🔑 检测到多页数据 (共{total_rows}行 > 单页{BIP_PAGE_LIMIT}行)，启用分页批量打印", "OK")
+            all_pdf_bytes: list[bytes] = []
+            page_num = 1
+            max_pages = (total_rows + BIP_PAGE_LIMIT - 1) // BIP_PAGE_LIMIT + 1  # 安全上限
+
+            while page_num <= max_pages:
+                _log(f"  分页打印: 第 {page_num}/{max_pages} 页...", "INFO")
+                page_pdf = await self._print_and_download_batch(
+                    frame, page, f"{batch_name}_P{page_num}", cb_count=BIP_PAGE_LIMIT)
+                if page_pdf:
+                    all_pdf_bytes.append(page_pdf)
+                    _log(f"  第 {page_num} 页: 获取 {len(page_pdf)} bytes", "OK")
+                else:
+                    _log(f"  第 {page_num} 页打印失败，停止翻页", "WARN")
+                    break
+
+                # 翻到下一页
+                nav_result = await self._goto_next_page(frame)
+                if nav_result == "last_page":
+                    _log(f"  已到最后一页，当前第 {page_num} 页", "INFO")
+                    break
+                elif nav_result == "failed":
+                    _log(f"  ⚠️ 翻页失败，剩余页面将逐条处理", "WARN")
+                    break
+                page_num += 1
+                await asyncio.sleep(SLEEP_AFTER_PAGE_TURN)
+
+            # 合并所有页的PDF为统一bytes
+            if all_pdf_bytes:
+                merged = fitz.open()
+                corrupted_pages = 0
+                for i, pb in enumerate(all_pdf_bytes):
+                    try:
+                        part = fitz.open(stream=pb, filetype="pdf")
+                        merged.insert_pdf(part)
+                        part.close()
+                    except Exception as e:
+                        corrupted_pages += 1
+                        _log(f"  ⚠️ 第{i+1}页PDF损坏，跳过: {e}", "WARN")
+                if corrupted_pages > 0:
+                    _log(f"  PDF合并: {corrupted_pages}/{len(all_pdf_bytes)} 个片段损坏被跳过", "WARN")
+                pdf_bytes = merged.tobytes() if merged.page_count > 0 else None
+                merged.close()
+                _log(f"分页合并完成: {len(all_pdf_bytes)} 个PDF片段 → {len(pdf_bytes or b'')} bytes", "OK")
+            else:
+                pdf_bytes = None
+        else:
+            # 单页模式（≤50行）：原有逻辑，一次全选打印
+            pdf_bytes = await self._print_and_download_batch(frame, page, batch_name, cb_count=cb_count)
+
         if not pdf_bytes:
             _log(f"批量打印失败，逐个回退...", "WARN")
             await self._close_all_popups(page)
@@ -1070,7 +1240,7 @@ class BIPPrintingMixin:
         return result
     
     
-    async def _print_and_download_batch(self, frame, page, save_name: str) -> bytes | None:
+    async def _print_and_download_batch(self, frame, page, save_name: str, cb_count: int = 0) -> bytes | None:
         """打印并下载批次PDF，返回PDF bytes。"""
         pdf_captured = asyncio.Event()
         captured_bytes = []
@@ -1097,10 +1267,10 @@ class BIPPrintingMixin:
         
         # 全选
         await self._click_header_checkbox(frame)
-        await asyncio.sleep(1)
+        await asyncio.sleep(SLEEP_AFTER_SELECT_ALL)
         await self._hide_col_float(frame)
         await self._close_all_popups(page)
-        await asyncio.sleep(2)
+        await asyncio.sleep(SLEEP_AFTER_SEARCH)
         
         # 打印
         try:
@@ -1112,7 +1282,7 @@ class BIPPrintingMixin:
         except:
             pass
         
-        await asyncio.sleep(5)
+        await asyncio.sleep(SLEEP_AFTER_PRINT_CLICK)
         
         # 等预览页面 + 点下载
         for _ in range(15):
@@ -1130,7 +1300,9 @@ class BIPPrintingMixin:
                     break
         
         try:
-            await asyncio.wait_for(pdf_captured.wait(), timeout=60)
+            # 自适应超时：基础60s + 每条凭证2s
+            timeout = BATCH_PDF_TIMEOUT_MIN + cb_count * BATCH_PDF_TIMEOUT_PER_VOUCHER
+            await asyncio.wait_for(pdf_captured.wait(), timeout=timeout)
         except asyncio.TimeoutError:
             pass
         
@@ -1356,9 +1528,9 @@ class BIPPrintingMixin:
             print(f"{'=' * 70}")
 
             # 8. 打印完成后短暂等待供检查
-            print(f"\n[5/5] 打印完成，浏览器保持打开30秒供检查...")
+            print(f"\n[5/5] 打印完成，浏览器保持打开{BATCH_PRINT_WAIT_S}秒供检查...")
             try:
-                await asyncio.sleep(30)
+                await asyncio.sleep(BATCH_PRINT_WAIT_S)
             except asyncio.CancelledError:
                 pass
 

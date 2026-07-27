@@ -5,7 +5,7 @@ import asyncio
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 from dotenv import load_dotenv
 
@@ -19,14 +19,25 @@ from playwright.async_api import (
 
 load_dotenv(override=True)
 
+from secrets_manager import decrypt_env
+
 BIP_URL = os.getenv("BIP_URL", "https://REDACTED_DOMAIN:18021/#/")
-BIP_USERNAME = os.getenv("BIP_USERNAME", "REDACTED_PHONE")
-BIP_PASSWORD = os.getenv("BIP_PASSWORD")
-if not BIP_PASSWORD:
-    raise RuntimeError(
-        "缺少环境变量 BIP_PASSWORD，请在项目根目录 .env 中配置；"
-        "已移除硬编码默认密码，禁止再写回源码。"
-    )
+BIP_USERNAME = decrypt_env("BIP_USERNAME", "")
+BIP_PASSWORD = decrypt_env("BIP_PASSWORD", "")
+
+
+def _validate_bip_credentials() -> None:
+    """运行时校验 BIP 凭据（延迟到 setup() 调用，避免 import 即崩）。"""
+    missing = []
+    if not BIP_USERNAME:
+        missing.append("BIP_USERNAME")
+    if not BIP_PASSWORD:
+        missing.append("BIP_PASSWORD")
+    if missing:
+        raise RuntimeError(
+            f"缺少环境变量 {', '.join(missing)}，请在项目根目录 .env 中配置；"
+            "已移除硬编码默认密码，禁止再写回源码。"
+        )
 
 import config
 from bip_printer.constants import (
@@ -46,6 +57,7 @@ class BIPNavigationMixin:
 
     async def setup(self) -> None:
         """初始化浏览器"""
+        _validate_bip_credentials()
         print("=" * 70)
         print("  BIP 凭证打印 - 最终版")
         print("=" * 70)

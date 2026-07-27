@@ -9,8 +9,8 @@
 from __future__ import annotations
 
 import json
+import logging as _logging
 import re
-import sys
 from pathlib import Path
 from typing import List
 
@@ -223,7 +223,66 @@ def load_matched_vouchers(match_file: Path) -> List[VoucherRecord]:
     return records
 
 
+_LOG_PREFIXES = {
+    "INFO": "  ",
+    "OK": "✅ ",
+    "WARN": "⚠️  ",
+    "ERROR": "❌ ",
+    "SKIP": "⏭️  ",
+}
+
+# Map custom level names to standard logging levels
+_LEVEL_MAP = {
+    "INFO": _logging.INFO,
+    "OK": _logging.INFO,
+    "WARN": _logging.WARNING,
+    "ERROR": _logging.ERROR,
+    "SKIP": _logging.INFO,
+}
+
+
+class _EmojiFormatter(_logging.Formatter):
+    """Console formatter that uses emoji prefixes instead of level names."""
+
+    def format(self, record: _logging.LogRecord) -> str:
+        prefix = getattr(record, "_emoji_prefix", "  ")
+        return f"{prefix}{record.getMessage()}"
+
+
+def _setup_logger() -> _logging.Logger:
+    """Create and configure the 'bip_printer' logger (idempotent)."""
+    logger = _logging.getLogger("bip_printer")
+    if logger.handlers:
+        return logger  # already configured
+
+    logger.setLevel(_logging.DEBUG)
+
+    # Console handler with emoji prefixes
+    console_handler = _logging.StreamHandler()
+    console_handler.setLevel(_logging.DEBUG)
+    console_handler.setFormatter(_EmojiFormatter())
+    logger.addHandler(console_handler)
+
+    # File handler with standard format
+    log_dir = Path(__file__).resolve().parent.parent / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    file_handler = _logging.FileHandler(
+        log_dir / "bip_printer.log", encoding="utf-8"
+    )
+    file_handler.setLevel(_logging.DEBUG)
+    file_handler.setFormatter(
+        _logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+    )
+    logger.addHandler(file_handler)
+
+    return logger
+
+
+_logger = _setup_logger()
+
+
 def log(msg: str, level: str = "INFO") -> None:
-    """统一日志输出"""
-    prefix = {"INFO": "  ", "OK": "✅ ", "WARN": "⚠️  ", "ERROR": "❌ ", "SKIP": "⏭️  "}.get(level, "  ")
-    print(f"{prefix}{msg}")
+    """统一日志输出（console + file）"""
+    prefix = _LOG_PREFIXES.get(level, "  ")
+    log_level = _LEVEL_MAP.get(level, _logging.INFO)
+    _logger.log(log_level, msg, extra={"_emoji_prefix": prefix})

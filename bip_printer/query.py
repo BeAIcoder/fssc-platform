@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import time
 
 from playwright.async_api import (
     Page,
