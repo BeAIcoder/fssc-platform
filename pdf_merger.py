@@ -130,6 +130,7 @@ class PDFMerger:
             log_error("验证PDF", f"文件为空: {filepath}")
             return False
 
+        reader = None
         try:
             reader = PdfReader(filepath)
             _ = len(reader.pages)
@@ -137,6 +138,9 @@ class PDFMerger:
         except Exception as e:
             log_error(f"验证PDF失败 ({filepath})", e)
             return False
+        finally:
+            if reader is not None:
+                reader.close()
 
     def get_pdf_info(self, filepath: str) -> dict:
         """获取 PDF 文件信息。
@@ -159,12 +163,16 @@ class PDFMerger:
 
         info["file_size"] = path.stat().st_size
 
+        reader = None
         try:
             reader = PdfReader(filepath)
             info["page_count"] = len(reader.pages)
             info["is_valid"] = True
         except Exception as e:
             log_error(f"读取PDF信息失败 ({filepath})", e)
+        finally:
+            if reader is not None:
+                reader.close()
 
         return info
 
@@ -295,6 +303,7 @@ class PDFMerger:
         Returns:
             追加是否成功。
         """
+        reader = None
         try:
             reader = PdfReader(pdf_path)
             for page in reader.pages:
@@ -303,6 +312,9 @@ class PDFMerger:
         except Exception as e:
             log_error(f"追加PDF失败 ({pdf_path})", e)
             return False
+        finally:
+            if reader is not None:
+                reader.close()
 
     def _image_to_pdf(self, image_path: str) -> str | None:
         """将图片文件转换为 PDF。

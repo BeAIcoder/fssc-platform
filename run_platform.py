@@ -23,13 +23,20 @@
   python run_platform.py --stage merge          # 只跑 merge
   python run_platform.py --stage all --dry-run  # 只打印将执行的命令，不执行
   python run_platform.py --stage all --resume   # 断点续跑：跳过已完成的 stage
+  python run_platform.py --stage all --in-process  # 进程内调用（无需 subprocess）
   python run_platform.py --doctor               # 运行 pytest 套件（护栏：测试必须可跑）
   python run_platform.py --no-alert             # 禁用告警（纯日志模式）
   python run_platform.py --reset-state          # 清除进度状态文件（强制全量重跑）
+
+EXE 打包说明：
+  PyInstaller onedir 打包后，sys.executable 指向 EXE 而非 python 解释器，
+  subprocess 模式不可用。程序自动检测 frozen 状态并切换为进程内调用。
 """
 from __future__ import annotations
 
 import argparse
+import asyncio
+import importlib
 import json
 import subprocess
 import sys
@@ -37,7 +44,52 @@ import time
 import tomllib
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+# PyInstaller frozen 检测：EXE 模式下必须用进程内调用（无独立 python 解释器）
+IS_FROZEN = getattr(sys, "frozen", False)
+
+# frozen 模式下区分两个路径：
+#   PROJECT_ROOT = EXE 所在目录（运行时文件：output/, .env, browsers/）
+#   DATA_ROOT    = 打包数据目录（platform.toml, company_codes.json 等）
+if IS_FROZEN:
+    PROJECT_ROOT = Path(sys.executable).resolve().parent
+    DATA_ROOT = Path(getattr(sys, "_MEIPASS", PROJECT_ROOT))
+else:
+    PROJECT_ROOT = Path(__file__).resolve().parent
+    DATA_ROOT = PROJECT_ROOT
+
+# ── 进程内调用注册表 ──
+# 映射 script 文件名 → (模块名, 入口函数名, 是否 async)
+# 用于 frozen 模式或 --in-process 时直接 import 调用，无需 subprocess
+STAGE_REGISTRY: dict[str, tuple[str, str, bool]] = {
+    "bip_match_v2.py": ("bip_match_v2", "main", False),
+    "bip_print_final.py": ("bip_print_final", "main", True),
+    "match_and_verify.py": ("match_and_verify", "main", False),
+    "merge_abc.py": ("merge_abc", "main", False),
+    "fix_vouchers_and_receipts.py": ("fix_vouchers_and_receipts", "main", False),
+    "verify_abc.py": ("verify_abc", "main", False),
+    "main.py": ("main", "main", True),
+}
+
+
+def _setup_frozen_environment() -> None:
+    """EXE 模式下的环境初始化。
+
+    - 设置 PLAYWRIGHT_BROWSERS_PATH 指向 EXE 旁的 browsers/ 目录
+      （打包时需将 Chromium 浏览器复制到该位置）。
+    - 确保 output/ 等运行时目录存在。
+    """
+    import os
+    browsers_dir = PROJECT_ROOT / "browsers"
+    if browsers_dir.exists():
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(browsers_dir))
+    else:
+        print(f"[warn] 未找到浏览器目录: {browsers_dir}")
+        print(f"  BIP 打印阶段需要 Playwright Chromium。")
+        print(f"  请将浏览器复制到: {browsers_dir}")
+
+
+if IS_FROZEN:
+    _setup_frozen_environment()
 
 # 内置默认配置（platform.toml 缺失时的兜底，保证入口永远可用）
 DEFAULT_CONFIG: dict = {
@@ -67,8 +119,10 @@ V1_MATCH_FILE = PROJECT_ROOT / "output" / "bip_voucher_match.json"
 try:
     import config
     STATE_FILE = config.PLATFORM_STATE_FILE
+    CONFIG_AVAILABLE = True
 except ImportError:
     STATE_FILE = PROJECT_ROOT / "output" / ".platform_state.json"
+    CONFIG_AVAILABLE = False
 
 
 def load_state() -> dict:
@@ -109,7 +163,7 @@ def load_config(path: Path | None = None) -> dict:
     Returns:
         解析后的配置字典，结构同 DEFAULT_CONFIG。
     """
-    cfg_path = path or (PROJECT_ROOT / "platform.toml")
+    cfg_path = path or (DATA_ROOT / "platform.toml")
     if not cfg_path.exists():
         print(f"[config] 未找到 {cfg_path.name}，使用内置默认配置")
         return DEFAULT_CONFIG
@@ -137,7 +191,7 @@ def list_stages(cfg: dict) -> None:
         flag = "yes" if s.get("enabled") else "no"
         print(f"  {s['name']:<12} {flag:<8} {s['script']}")
         if s.get("description"):
-            print(f"  {'':<12} {'':<8}   ↳ {s['description']}")
+            print(f"  {'':<12} {'':<8}   -> {s['description']}")
 
 
 def run_guard(cfg: dict) -> None:
@@ -176,11 +230,62 @@ def _init_alert(no_alert: bool = False):
         return None, False
 
 
+def run_stage_inprocess(stage: dict, verbose: bool = True) -> tuple[int, float]:
+    """进程内执行单个 stage（frozen/EXE 模式或 --in-process 时使用）。
+
+    通过 importlib 延迟导入 stage 模块并调用其 main() 入口。
+    捕获 SystemExit 提取退出码，其余异常视为 code=1。
+
+    Args:
+        stage: stage 配置字典。
+        verbose: 是否打印阶段标题。
+
+    Returns:
+        (返回码, 耗时秒数) 元组。
+    """
+    script_name = stage["script"]
+    registry_entry = STAGE_REGISTRY.get(script_name)
+    if registry_entry is None:
+        print(f"[错误] stage '{stage['name']}' 脚本 '{script_name}' 未注册于 STAGE_REGISTRY")
+        return 1, 0.0
+
+    module_name, func_name, is_async = registry_entry
+    if verbose:
+        mode = "async " if is_async else ""
+        print(f"\n{'='*60}\n  阶段: {stage['name']}  ->  [in-process] {mode}{module_name}.{func_name}()\n{'='*60}")
+
+    t0 = time.monotonic()
+    # 临时替换 sys.argv，防止 stage 内部 argparse 解析 run_platform 的参数
+    original_argv = sys.argv
+    sys.argv = [script_name]
+    try:
+        mod = importlib.import_module(module_name)
+        entry = getattr(mod, func_name)
+        if is_async:
+            asyncio.run(entry())
+        else:
+            entry()
+        code = 0
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except KeyboardInterrupt:
+        print(f"\n[中断] stage '{stage['name']}' 被用户中断")
+        code = 130
+    except Exception as e:
+        print(f"\n[异常] stage '{stage['name']}' 未捕获异常: {type(e).__name__}: {e}")
+        code = 1
+    finally:
+        sys.argv = original_argv
+    elapsed = time.monotonic() - t0
+    return code, elapsed
+
+
 def run_stage(
     stage: dict,
     dry_run: bool,
     verbose: bool = True,
     alert_proxy=None,
+    in_process: bool = False,
 ) -> tuple[int, float]:
     """执行单个 stage。
 
@@ -189,24 +294,39 @@ def run_stage(
         dry_run: 为 True 时仅打印命令不执行。
         verbose: 是否打印阶段标题。
         alert_proxy: SyncAlertProxy 实例或 None。
+        in_process: 为 True 时使用进程内调用（frozen 模式自动启用）。
 
     Returns:
         (返回码, 耗时秒数) 元组（dry_run 时返回 (0, 0.0)）。
     """
     script = PROJECT_ROOT / stage["script"]
-    if not script.exists():
+    use_inprocess = in_process or IS_FROZEN
+
+    if not use_inprocess and not script.exists():
         print(f"[跳过] stage '{stage['name']}' 脚本不存在：{script}")
         return 0, 0.0
-    cmd = [sys.executable, str(script)]
-    if verbose:
-        print(f"\n{'='*60}\n  阶段: {stage['name']}  ->  {' '.join(cmd)}\n{'='*60}")
+
     if dry_run:
-        print(f"  [dry-run] 将执行: {' '.join(cmd)}")
+        if use_inprocess:
+            reg = STAGE_REGISTRY.get(stage["script"])
+            desc = f"[in-process] {reg[0]}.{reg[1]}()" if reg else stage["script"]
+        else:
+            desc = f"{' '.join([sys.executable, str(script)])}"
+        if verbose:
+            print(f"\n{'='*60}\n  阶段: {stage['name']}  ->  {desc}\n{'='*60}")
+        print(f"  [dry-run] 将执行: {desc}")
         return 0, 0.0
-    t0 = time.monotonic()
-    result = subprocess.run(cmd, cwd=PROJECT_ROOT)
-    elapsed = time.monotonic() - t0
-    code = result.returncode
+
+    if use_inprocess:
+        code, elapsed = run_stage_inprocess(stage, verbose=verbose)
+    else:
+        cmd = [sys.executable, str(script)]
+        if verbose:
+            print(f"\n{'='*60}\n  阶段: {stage['name']}  ->  {' '.join(cmd)}\n{'='*60}")
+        t0 = time.monotonic()
+        result = subprocess.run(cmd, cwd=PROJECT_ROOT)
+        elapsed = time.monotonic() - t0
+        code = result.returncode
 
     # 告警回调
     if code != 0 and alert_proxy is not None:
@@ -297,6 +417,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="断点续跑：跳过已成功完成的 stage（读取 .platform_state.json）")
     p.add_argument("--reset-state", action="store_true",
                    help="清除进度状态文件（强制全量重跑）")
+    p.add_argument("--in-process", action="store_true",
+                   help="进程内调用 stage（无需 subprocess；EXE 模式自动启用）")
     p.add_argument("--config", metavar="PATH", default=None,
                    help="指定 platform.toml 路径（默认 PROJECT_ROOT 下）")
     return p.parse_args(argv)
@@ -307,14 +429,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     cfg = load_config(Path(args.config) if args.config else None)
 
+    # 创建运行所需目录（config 导入时不再自动创建）
+    if CONFIG_AVAILABLE:
+        config.ensure_directories()
+
     if args.list:
         list_stages(cfg)
         return 0
 
     if args.doctor:
+        if IS_FROZEN:
+            print("[doctor] EXE 模式下不支持 pytest，请在源码环境运行。")
+            return 1
         return run_doctor()
 
     if args.ci or args.ci_no_test:
+        if IS_FROZEN:
+            print("[ci] EXE 模式下不支持 CI 检查，请在源码环境运行。")
+            return 1
         return run_ci(no_test=args.ci_no_test)
 
     if args.reset_state:
@@ -366,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[resume] 检测到进度状态文件，包含 {len(state)} 个已完成 stage")
         for s in state:
             if state[s].get("code", -1) == 0:
-                print(f"  ↳ 跳过已完成的 stage: {s}")
+                print(f"  -> 跳过已完成的 stage: {s}")
         skipped_stages = [s for s in state if state[s].get("code", -1) == 0]
         # 过滤掉跳过的 stage（只保留失败/未执行的）
         targets = [s for s in targets if s["name"] not in skipped_stages]
@@ -387,7 +519,8 @@ def main(argv: list[str] | None = None) -> int:
     results: list[dict] = []
     failures: list[tuple[str, int]] = []
     for stage in targets:
-        code, elapsed = run_stage(stage, dry_run=args.dry_run, alert_proxy=alert_proxy)
+        code, elapsed = run_stage(stage, dry_run=args.dry_run, alert_proxy=alert_proxy,
+                                  in_process=args.in_process)
         results.append({"name": stage["name"], "code": code, "elapsed": elapsed})
 
         # ── 写入 checkpoint ──

@@ -6,7 +6,7 @@ import signal
 import sys
 import time
 
-from config import validate_config, MAX_CONCURRENT_AGENTS, DATE_START, DATE_END, BUSINESS_SOURCES
+from config import validate_config, ensure_directories, MAX_CONCURRENT_AGENTS, DATE_START, DATE_END, BUSINESS_SOURCES
 from logger import log_operation, log_error
 from orchestrator import Orchestrator
 
@@ -135,6 +135,9 @@ async def main() -> None:
     except EnvironmentError as e:
         print(f"配置错误: {e}", file=sys.stderr)
         sys.exit(1)
+
+    # 创建运行所需目录（config 导入时不再自动创建）
+    ensure_directories()
 
     # 解析业务来源
     sources = None

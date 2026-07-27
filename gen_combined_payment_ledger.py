@@ -17,7 +17,30 @@ from config import OUTPUT_DIR, COMPANY_CODE_MAP
 
 
 # ── 数据源（默认值，可通过参数覆盖）──────────────────────────
-DEFAULT_RAW_DATA_FILE = OUTPUT_DIR / "原始数据_20260701_080848.json"
+# 原始数据文件按时间戳命名（原始数据_YYYYMMDD_HHMMSS.json），每次抓取会生成新文件，
+# 因此不再硬编码具体文件名，而是在调用时（懒加载）自动选取 output 目录下最新的一个。
+
+
+def _find_latest_raw_data() -> Path:
+    """查找最新的原始数据 JSON 文件。
+
+    在 OUTPUT_DIR 下匹配 原始数据_*.json，并按文件修改时间（st_mtime）
+    降序排序，返回最新的一个。
+
+    Returns:
+        最新的原始数据文件路径。
+
+    Raises:
+        FileNotFoundError: 当 OUTPUT_DIR 下不存在任何匹配文件时抛出。
+    """
+    candidates = sorted(
+        OUTPUT_DIR.glob("原始数据_*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not candidates:
+        raise FileNotFoundError(f"未找到原始数据文件，请检查 {OUTPUT_DIR}")
+    return candidates[0]
 
 # 日期范围（含两端）
 DATE_START = datetime(2026, 1, 1)
@@ -432,14 +455,15 @@ def generate_combined_ledger(
     """生成合同付款单+合同分摊付款单+付款单合并台账。
 
     Args:
-        raw_data_path: 原始 JSON 数据文件路径，默认使用 DEFAULT_RAW_DATA_FILE。
+        raw_data_path: 原始 JSON 数据文件路径。为 None 时自动选取 OUTPUT_DIR 下
+                       最新的 原始数据_*.json 文件（见 _find_latest_raw_data）。
         output_path: 输出 Excel 文件路径，
                      默认 OUTPUT_DIR / "付款台账_三种付款单合并_2026上半年.xlsx"。
 
     Returns:
         (总笔数, 总金额) 元组。
     """
-    raw_path = raw_data_path or DEFAULT_RAW_DATA_FILE
+    raw_path = raw_data_path or _find_latest_raw_data()
     out_path = output_path or (
         OUTPUT_DIR / "付款台账_三种付款单合并_2026上半年.xlsx"
     )
@@ -504,11 +528,10 @@ def generate_combined_ledger(
 # ── CLI 入口 ──────────────────────────────────────────────
 
 def main() -> None:
-    """独立运行入口：从默认数据文件生成合并台账。"""
-    if not DEFAULT_RAW_DATA_FILE.exists():
-        raise FileNotFoundError(f"原始数据文件不存在: {DEFAULT_RAW_DATA_FILE}")
-
-    generate_combined_ledger()
+    """独立运行入口：自动选取最新的原始数据文件生成合并台账。"""
+    raw_path = _find_latest_raw_data()
+    print(f"使用原始数据文件: {raw_path}")
+    generate_combined_ledger(raw_data_path=raw_path)
 
 
 if __name__ == "__main__":
