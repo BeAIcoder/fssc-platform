@@ -23,6 +23,7 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
 from utils.voucher_utils import normalize_voucher_no
+from utils.ledger_utils import load_ledger_records, build_doc_no_index
 
 import config
 
@@ -50,26 +51,7 @@ HDR_BG = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid"
 
 
 def load_ledger() -> dict:
-    ledger = {}
-    for fp in sorted(PAYMENT_ACCOUNT_DIR.glob("*.xlsx")):
-        wb = openpyxl.load_workbook(fp, read_only=True, data_only=True)
-        for sn in wb.sheetnames:
-            ws = wb[sn]
-            rows = list(ws.iter_rows(min_row=1, values_only=True))
-            if len(rows) < 4: continue
-            headers = [str(h).strip() if h else "" for h in rows[2]]
-            for row in rows[3:]:
-                if not row or not row[0]: continue
-                fst = str(row[0]).strip() if row[0] else ""
-                if "小计" in fst or "合计" in fst or "总计" in fst: continue
-                rec = {}
-                for i, h in enumerate(headers):
-                    if h and i < len(row): rec[h] = row[i]
-                doc = rec.get("单据编号", "")
-                if doc:
-                    ledger[str(doc).strip()] = rec
-        wb.close()
-    return ledger
+    return build_doc_no_index(load_ledger_records(PAYMENT_ACCOUNT_DIR))
 
 
 def build_bip_index() -> dict:
