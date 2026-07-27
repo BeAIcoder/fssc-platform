@@ -31,6 +31,7 @@ from filter import DataFilter
 from config import DATE_START, DATE_END, OUTPUT_DIR, FSSC_BASE_URL
 from logger import log_operation, log_error
 from selectors import SELECTORS
+from utils.pdf_utils import merge_pdfs as _merge_pdfs_util
 
 SAVE_ROOT = OUTPUT_DIR / "pdf_exports_v5"
 
@@ -98,104 +99,6 @@ def extract_keywords_from_title(title, applicant):
             keywords = person
     return sanitize_filename(keywords)
 
-
-def merge_pdfs(file_paths, output_path):
-    """合并多个PDF/图片/DOCX文件为一个PDF。
-
-    支持格式:
-      - .pdf: 直接合并
-      - .jpg/.jpeg/.png/.bmp/.tiff/.tif: 转换为PDF页后合并
-      - .docx/.doc: 转换为PDF后合并（需安装 libreoffice 或 docx2pdf）
-    """
-    from PIL import Image
-    from reportlab.pdfgen import canvas as rl_canvas
-
-    writer = PdfWriter()
-    for fp in file_paths:
-        fp = str(fp)
-        if not os.path.exists(fp):
-            continue
-        ext = os.path.splitext(fp)[1].lower()
-        if ext in ('.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif'):
-            img = Image.open(fp)
-            if img.mode in ('RGBA', 'P'):
-                img = img.convert('RGB')
-            w, h = img.size
-            pdf_tmp = fp.rsplit('.', 1)[0] + '_tmp.pdf'
-            c = rl_canvas.Canvas(pdf_tmp, pagesize=(w, h))
-            c.drawImage(fp, 0, 0, width=w, height=h)
-            c.save()
-            try:
-                reader = PdfReader(pdf_tmp)
-                for page in reader.pages:
-                    writer.add_page(page)
-            finally:
-                if os.path.exists(pdf_tmp):
-                    os.remove(pdf_tmp)
-        elif ext == '.pdf':
-            try:
-                reader = PdfReader(fp)
-                for page in reader.pages:
-                    writer.add_page(page)
-            except Exception as e:
-                log_error(f"读取PDF失败 {fp}", e)
-        elif ext in ('.docx', '.doc'):
-            # 尝试用 docx2pdf 或 libreoffice 转换
-            pdf_tmp = _convert_docx_to_pdf(fp)
-            if pdf_tmp and os.path.exists(pdf_tmp):
-                try:
-                    reader = PdfReader(pdf_tmp)
-                    for page in reader.pages:
-                        writer.add_page(page)
-                except Exception as e:
-                    log_error(f"读取DOCX转换PDF失败 {fp}", e)
-                finally:
-                    if os.path.exists(pdf_tmp):
-                        os.remove(pdf_tmp)
-            else:
-                log_error("合并DOCX", f"无法转换 {fp}，跳过")
-    with open(output_path, 'wb') as f:
-        writer.write(f)
-    return output_path
-
-
-def _convert_docx_to_pdf(docx_path):
-    """将DOCX文件转换为PDF。优先使用libreoffice，回退到docx2pdf。"""
-    import subprocess
-    import tempfile
-
-    tmp_dir = tempfile.mkdtemp()
-    try:
-        # 尝试 LibreOffice
-        try:
-            result = subprocess.run(
-                ['libreoffice', '--headless', '--convert-to', 'pdf',
-                 '--outdir', tmp_dir, docx_path],
-                capture_output=True, timeout=60
-            )
-            if result.returncode == 0:
-                basename = os.path.splitext(os.path.basename(docx_path))[0]
-                pdf_path = os.path.join(tmp_dir, basename + '.pdf')
-                if os.path.exists(pdf_path):
-                    return pdf_path
-        except (FileNotFoundError, subprocess.TimeoutExpired):
-            pass
-
-        # 尝试 docx2pdf (Windows: 需要 Word)
-        try:
-            from docx2pdf import convert
-            pdf_path = os.path.join(tmp_dir,
-                os.path.splitext(os.path.basename(docx_path))[0] + '.pdf')
-            convert(docx_path, pdf_path)
-            if os.path.exists(pdf_path):
-                return pdf_path
-        except ImportError:
-            pass
-
-        return None
-    except Exception as e:
-        log_error("DOCX转PDF", f"转换失败: {e}")
-        return None
 
 
 def get_category_dir(business_source):
@@ -659,10 +562,14 @@ class BatchExporterV5:
             final_pdf_name = f"{name_prefix}.pdf"
             final_pdf_path = os.path.join(record_dir, final_pdf_name)
             try:
-                merge_pdfs(ordered_files, final_pdf_path)
-                result["files"].append(final_pdf_path)
-                result["status"] = "completed"
-                log_operation("合并PDF", f"OK {final_pdf_name} ({len(ordered_files)}个文件)")
+                ok, _ = _merge_pdfs_util([Path(f) for f in ordered_files], Path(final_pdf_path))
+                if ok:
+                    result["files"].append(final_pdf_path)
+                    result["status"] = "completed"
+                    log_operation("合并PDF", f"OK {final_pdf_name} ({len(ordered_files)}个文件)")
+                else:
+                    result["errors"].append("合并PDF失败")
+                    result["status"] = "partial"
             except Exception as e:
                 result["errors"].append(f"合并失败: {e}")
                 result["status"] = "partial"

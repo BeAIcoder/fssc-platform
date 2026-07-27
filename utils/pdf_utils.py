@@ -17,26 +17,81 @@ PDF操作工具包 - utils/pdf_utils.py
 """
 
 from pathlib import Path
+import subprocess
 import tempfile
 
 import fitz
+
+
+def _convert_docx_to_pdf(docx_path: Path) -> Path | None:
+    """将DOCX/DOC文件转换为PDF。
+
+    优先使用 docx2pdf，回退到 libreoffice --headless。
+
+    Args:
+        docx_path: DOCX/DOC 文件路径
+
+    Returns:
+        转换后的临时PDF路径，失败返回 None
+    """
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        # 尝试 docx2pdf (Windows: 需要 Word)
+        try:
+            from docx2pdf import convert
+
+            pdf_path = Path(tmp_dir) / (docx_path.stem + ".pdf")
+            convert(str(docx_path), str(pdf_path))
+            if pdf_path.exists():
+                return pdf_path
+        except ImportError:
+            pass
+
+        # 尝试 LibreOffice
+        try:
+            result = subprocess.run(
+                [
+                    "libreoffice",
+                    "--headless",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    tmp_dir,
+                    str(docx_path),
+                ],
+                capture_output=True,
+                timeout=60,
+            )
+            if result.returncode == 0:
+                pdf_path = Path(tmp_dir) / (docx_path.stem + ".pdf")
+                if pdf_path.exists():
+                    return pdf_path
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass
+
+        return None
+    except Exception:
+        return None
 
 
 def merge_pdfs(
     files: list[Path],
     output_path: Path,
     image_exts: set[str] | None = None,
+    docx_exts: set[str] | None = None,
 ) -> tuple[bool, int]:
     """将文件列表合并为单个PDF。
 
     支持的文件类型:
     - .pdf: 直接插入
     - .jpg/.jpeg/.png/.bmp/.tiff: 转为PDF后插入
+    - .docx/.doc: 转换为PDF后插入（需安装 docx2pdf 或 libreoffice）
 
     Args:
         files: 要合并的文件路径列表
         output_path: 输出PDF路径
         image_exts: 图片扩展名集合（默认: {.jpg, .jpeg, .png, .bmp, .tiff}）
+        docx_exts: DOCX扩展名集合（默认: {.docx, .doc}）
 
     Returns:
         (是否成功, 总页数)
@@ -47,8 +102,12 @@ def merge_pdfs(
     if image_exts is None:
         image_exts = {".jpg", ".jpeg", ".png", ".bmp", ".tiff"}
 
+    if docx_exts is None:
+        docx_exts = {".docx", ".doc"}
+
     try:
         out_doc = fitz.open()
+        temp_pdfs: list[Path] = []  # 记录DOCX转换产生的临时PDF
 
         for f in files:
             try:
@@ -59,6 +118,14 @@ def merge_pdfs(
                     doc.close()
                 elif ext in image_exts:
                     _insert_image_as_pdf(out_doc, f)
+                elif ext in docx_exts:
+                    pdf_tmp = _convert_docx_to_pdf(f)
+                    if pdf_tmp and pdf_tmp.exists():
+                        doc = fitz.open(str(pdf_tmp))
+                        out_doc.insert_pdf(doc)
+                        doc.close()
+                        temp_pdfs.append(pdf_tmp)
+                    # 转换失败则跳过
                 else:
                     # 跳过不支持的格式
                     continue
@@ -68,16 +135,32 @@ def merge_pdfs(
 
         if out_doc.page_count == 0:
             out_doc.close()
+            _cleanup_temp_pdfs(temp_pdfs)
             return False, 0
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         out_doc.save(str(output_path))
         total_pages = out_doc.page_count
         out_doc.close()
+        _cleanup_temp_pdfs(temp_pdfs)
         return True, total_pages
 
     except Exception:
         return False, 0
+
+
+def _cleanup_temp_pdfs(temp_pdfs: list[Path]) -> None:
+    """清理DOCX转换产生的临时PDF文件及其父目录。"""
+    for pdf_path in temp_pdfs:
+        try:
+            if pdf_path.exists():
+                pdf_path.unlink()
+            # 尝试删除临时目录（仅当为空时）
+            parent = pdf_path.parent
+            if parent.exists() and not any(parent.iterdir()):
+                parent.rmdir()
+        except Exception:
+            pass
 
 
 def _insert_image_as_pdf(out_doc: fitz.Document, img_path: Path) -> None:
