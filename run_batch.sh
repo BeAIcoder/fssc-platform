@@ -4,7 +4,8 @@
 
 cd "D:\Documents\AICode\Trae\zhaodaifei"
 
-TOTAL_TARGET=197
+# 目标总数 = 198（169 条已匹配 + 29 条未匹配），须与「当前进度.md」保持一致
+TOTAL_TARGET=198
 MAX_ROUNDS=20
 
 for round in $(seq 1 $MAX_ROUNDS); do

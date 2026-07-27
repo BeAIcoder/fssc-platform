@@ -14,8 +14,9 @@ echo.
 echo [3/4] ABC三系统全量合并
 python merge_abc.py
 echo.
-echo [4/4] 逐页核对198条
-python verify_merged.py
+REM [4/4] 逐页核对198条 —— 已停用：verify_merged.py 已归档至 archive\one_off\verify_merged.py
+REM       该脚本为一次性核对工具，不再随主流程运行；如需复核请手动执行归档版本。
+REM python verify_merged.py
 echo.
 echo ============================================================
 echo   完成！请检查 output\合并PDF_最新日期\ 目录

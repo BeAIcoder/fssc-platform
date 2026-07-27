@@ -1,4 +1,6 @@
 @echo off
+REM 注意：下方进度检查中的目标数 169（期望的BIP凭证PDF数量）为硬编码，
+REM       须与「当前进度.md」中记录的目标数量保持一致；目标变更时请同步修改。
 :loop
 echo [%date% %time%] Starting BIP print...
 python -u bip_print_final.py
