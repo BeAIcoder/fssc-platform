@@ -33,6 +33,7 @@ from itertools import combinations
 import pandas as pd
 
 import config
+from utils.text_utils import normalize_company_name
 
 
 class BipMatchEngine:
@@ -130,13 +131,8 @@ class BipMatchEngine:
 
     @staticmethod
     def _normalize_payee(payee: str) -> str:
-        """清洗收款人名称用于摘要匹配"""
-        if not payee:
-            return ""
-        # 去掉常见公司后缀
-        for suffix in ["有限公司", "有限责任公司", "股份有限公司", "分公司"]:
-            payee = payee.replace(suffix, "")
-        return payee.strip()
+        """清洗收款人名称用于摘要匹配——委托给统一的 normalize_company_name"""
+        return normalize_company_name(payee)
 
     def _summary_similarity(self, bip_summary: str, ledger_payee: str,
                             ledger_source: str, bip_voucher_summary: str = "") -> float:

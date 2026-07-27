@@ -40,11 +40,10 @@ except ImportError:
 import config
 
 # ── 路径配置（统一从 config.py 读取） ──
-PROJECT_ROOT = Path(__file__).parent
 OUTPUT_DIR = config.OUTPUT_DIR
 MATCH_V2_FILE = config.V2_MATCH_FILE
 LINK_REPORT_FILE = OUTPUT_DIR / "voucher_link_report.json"
-RECORDS_DIR = OUTPUT_DIR / "records"
+RECORDS_DIR = config.RECORDS_DIR
 BIP_PDF_DIR = config.BIP_PDF_DIR
 PAYMENT_ACCOUNT_DIR = config.PAYMENT_ACCOUNT_DIR
 
@@ -284,7 +283,7 @@ class VoucherVerifier:
 
             if not pdf_path:
                 # 在split目录找
-                split_dir = OUTPUT_DIR / "bip_voucher_split"
+                split_dir = config.SPLIT_DIR
                 if split_dir.exists():
                     candidates = list(split_dir.glob(f"{book_short}_{period}_{bip_vno}.pdf"))
                     if candidates:
