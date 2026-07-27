@@ -21,7 +21,7 @@
 - `output/--full` 异常文件（476KB）→ 删除
 
 ## 验证
-- **pytest 729 passed**（~30s），零回归
+- **pytest 770 passed**（~30s），零回归
 
 ## 项目整体状态
 - B 路线平台化阶段 0-3 + 可选优化 + BIPPrinter 测试/mixin 拆分 + 全面审查修复 → **全部完成**
