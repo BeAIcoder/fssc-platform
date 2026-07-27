@@ -34,8 +34,6 @@ import pandas as pd
 
 import config
 
-# ── 项目根目录 ──
-PROJECT_ROOT = Path(__file__).resolve().parent
 # 台账真实所在目录（从 config.py 统一读取）。
 # 曾误指向 output/ 导致 read_all() 静默返回空、回单匹配重跑即归零（审计 0.2）。
 LEDGER_DIR = config.PAYMENT_ACCOUNT_DIR

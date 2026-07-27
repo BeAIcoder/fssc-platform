@@ -54,6 +54,11 @@ PAYMENT_ACCOUNT_DIR = Path(os.getenv("PAYMENT_ACCOUNT_DIR", str(BASE_DIR / "paym
 BIP_PDF_DIR = OUTPUT_DIR / "bip_voucher_pdfs"
 V2_MATCH_FILE = OUTPUT_DIR / "bip_voucher_match_v2.json"
 PLATFORM_STATE_FILE = OUTPUT_DIR / ".platform_state.json"  # 断点续跑进度状态
+RECEIPT_DIR = OUTPUT_DIR / "BankReceipt"                     # 银行回单PDF目录
+TMP_EXTRACT_DIR = RECEIPT_DIR / "_tmp_extract"               # 平安银行回单临时提取目录
+MATCH_DIR = OUTPUT_DIR / "BankReceiptMatch"                  # 回单匹配输出目录
+RECORDS_DIR = OUTPUT_DIR / "records"                         # 台账附件+凭证归档目录
+SPLIT_DIR = OUTPUT_DIR / "bip_voucher_split"                 # BIP凭证裁切后单页PDF目录
 
 # --- 并发与性能 ---
 MAX_CONCURRENT_AGENTS = int(os.getenv("MAX_CONCURRENT_AGENTS", "3"))

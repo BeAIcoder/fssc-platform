@@ -41,13 +41,12 @@ except ImportError:
     print("需要安装 PyMuPDF: pip install PyMuPDF")
     sys.exit(1)
 
-# ── 路径配置 ──
+# ── 路径配置（统一从 config.py 读取） ──
 import config as _cfg
-PROJECT_ROOT = Path(__file__).parent
-OUTPUT_DIR = PROJECT_ROOT / "output"
-MATCH_V2_FILE = _cfg.V2_MATCH_FILE  # V2 真值源路径统一由 config.py 管理
-RECORDS_DIR = OUTPUT_DIR / "records"
-SPLIT_DIR = OUTPUT_DIR / "bip_voucher_split"  # 裁切后的单页PDF
+OUTPUT_DIR = _cfg.OUTPUT_DIR
+MATCH_V2_FILE = _cfg.V2_MATCH_FILE
+RECORDS_DIR = _cfg.RECORDS_DIR
+SPLIT_DIR = _cfg.SPLIT_DIR
 
 # ── 账簿映射 (复用 bip_match_v2) ──
 BOOK_FULL_TO_SHORT = {
@@ -621,7 +620,7 @@ def main():
         pdf_files = sorted(pdf_dir.glob("*.pdf"))
     else:
         # 默认检查已有凭证PDF目录
-        default_dir = OUTPUT_DIR / "bip_voucher_pdfs"
+        default_dir = _cfg.BIP_PDF_DIR
         if default_dir.exists():
             pdf_files = sorted(default_dir.glob("*.pdf"))
             print(f"\n📂 使用默认目录: {default_dir} ({len(pdf_files)} 个PDF)")

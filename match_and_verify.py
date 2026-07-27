@@ -37,7 +37,6 @@ from match_engine import WeightedMatchEngine, MatchResult, ScoreDetail, MATCH_DI
 from receipt_cutter import ReceiptSlice
 
 # ── 路径 ──
-PROJECT_ROOT = Path(__file__).resolve().parent
 VERIFIED_DIR = MATCH_DIR / "verified"
 UNVERIFIED_DIR = MATCH_DIR / "unverified"
 
@@ -426,9 +425,8 @@ def check_completeness(verifications: list) -> dict:
     from pathlib import Path as _P
     import config
 
-    PROJECT_ROOT = _P(__file__).resolve().parent
     OUTPUT_DIR = config.OUTPUT_DIR
-    RECORDS_DIR = OUTPUT_DIR / "records"
+    RECORDS_DIR = config.RECORDS_DIR
     VERIFIED_DIR = MATCH_DIR / "verified"
     BIP_PDF_DIR = config.BIP_PDF_DIR
     BIP_MATCH_FILE = config.V2_MATCH_FILE  # [2026-07-17] 统一真源=V2；V1已废弃归档
