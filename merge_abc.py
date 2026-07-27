@@ -31,7 +31,7 @@ from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
 
 # 复用平台共享内核（utils/*），取代下方内联副本，避免重复实现漂移
-from utils.ledger_utils import to_float
+from utils.ledger_utils import to_float, load_ledger_records
 from utils.pdf_utils import merge_pdfs as merge_files_to_pdf
 
 import config

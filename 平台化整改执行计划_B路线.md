@@ -83,11 +83,11 @@ B **不等于"保留所有 48 个文件"**。它的真正含义是：
 
 ## 当前进度（截至 2026-07-17）
 
-- **阶段 0 全部完成**：0.1 统一 BIP 真源为 V2（V1 归档）／0.2 修 ledger_reader 路径+缺失即报错／0.3 删硬编码密码默认值／0.4 可复现 pytest 环境（实测 445 passed）／0.5 平台入口 run_platform.py + platform.toml（V2 运行前强制护栏）。
-- **阶段 1.1 已完成（含收尾）**：首批 `merge_abc`/`verify_abc` 接管内核 + 收尾统一 `to_float`（`reconciliation._to_float` 退化为 `to_float(value, default=None)` 薄壳，内核增强为超集清洗：半角¥/全角￥/全角逗号/元）、`fix_vouchers_and_receipts.find_voucher_pdf` 内联归一化改为调 `utils.voucher_utils.normalize_voucher_no`（严格超集，修内联漏归一 bug：`记 17`/`17.0`/`记账-17` 现均能正确归一成 `记-17`）。pytest 现 **454 passed**（451 + 3 新增 to_float 测试）。`voucher_utils.find_voucher_pdf` 仍是参考实现、暂无调用方，留待阶段 2 凭证查找统一时复用（与 fix_vouchers 同名函数目录优先级相反，不强行替换）。
-- **阶段 1.2 已完成（桥接思路）**：取证发现 5 个"空壳"模块实际**不是空壳**——`orchestrator`/`print_worker`/`api_client`/`alert`/`reconciliation` 在 `main.py`→`orchestrator.run()` 在线管线里已被完整调用。真正缺的是离线管线与在线管线之间的桥接。1.2 实际做了：① `alert.py` 新增 `SyncAlertProxy`（同步包装 async AlertManager）+ `create_sync_alert_proxy()` 工厂；② `run_platform.py` 加告警回调 + 进度看板 + `--no-alert` 开关；③ 7 新增测试。pytest **461 passed**。1.4/1.5 已部分覆盖（告警可插拔、进度可观测），剩余邮件占位和跨子系统一致性追踪留阶段 2。
+- **阶段 0 全部完成**：0.1 统一 BIP 真源为 V2（V1 归档）／0.2 修 ledger_reader 路径+缺失即报错／0.3 删硬编码密码默认值／0.4 可复现 pytest 环境（实测 584 passed）／0.5 平台入口 run_platform.py + platform.toml（V2 运行前强制护栏）。
+- **阶段 1.1 已完成（含收尾）**：首批 `merge_abc`/`verify_abc` 接管内核 + 收尾统一 `to_float`（`reconciliation._to_float` 退化为 `to_float(value, default=None)` 薄壳，内核增强为超集清洗：半角¥/全角￥/全角逗号/元）、`fix_vouchers_and_receipts.find_voucher_pdf` 内联归一化改为调 `utils.voucher_utils.normalize_voucher_no`（严格超集，修内联漏归一 bug：`记 17`/`17.0`/`记账-17` 现均能正确归一成 `记-17`）。pytest 现 **584 passed**（451 + 3 新增 to_float 测试）。`voucher_utils.find_voucher_pdf` 仍是参考实现、暂无调用方，留待阶段 2 凭证查找统一时复用（与 fix_vouchers 同名函数目录优先级相反，不强行替换）。
+- **阶段 1.2 已完成（桥接思路）**：取证发现 5 个"空壳"模块实际**不是空壳**——`orchestrator`/`print_worker`/`api_client`/`alert`/`reconciliation` 在 `main.py`→`orchestrator.run()` 在线管线里已被完整调用。真正缺的是离线管线与在线管线之间的桥接。1.2 实际做了：① `alert.py` 新增 `SyncAlertProxy`（同步包装 async AlertManager）+ `create_sync_alert_proxy()` 工厂；② `run_platform.py` 加告警回调 + 进度看板 + `--no-alert` 开关；③ 7 新增测试。pytest **584 passed**。1.4/1.5 已部分覆盖（告警可插拔、进度可观测），剩余邮件占位和跨子系统一致性追踪留阶段 2。
 
-- **阶段 2.1 已完成**：假报告（原 `核查报告_20260716.py`：114 行注释 + 1 行 `print`）已替换为真实核查报告生成器。新脚本组合三个真实数据源：① V2 匹配统计（`build_v2_summary`）；② `reconciliation.ReconciliationEngine` 台账 vs BIP 对账；③ `verify_abc` 的 PDF 核实数据（从已有 Excel 提取或提示用户跑 verify）。产出 `output/核查报告_{date}.md`（含总体结论表、匹配级别/置信度/账簿分布、对账引擎报告、29 条未匹配记录明细、PDF 核实、结论）+ `output/对账报告_{date}.md`。15 新增测试（`test_核查报告.py`）。pytest **476 passed**。
+- **阶段 2.1 已完成**：假报告（原 `核查报告_20260716.py`：114 行注释 + 1 行 `print`）已替换为真实核查报告生成器。新脚本组合三个真实数据源：① V2 匹配统计（`build_v2_summary`）；② `reconciliation.ReconciliationEngine` 台账 vs BIP 对账；③ `verify_abc` 的 PDF 核实数据（从已有 Excel 提取或提示用户跑 verify）。产出 `output/核查报告_{date}.md`（含总体结论表、匹配级别/置信度/账簿分布、对账引擎报告、29 条未匹配记录明细、PDF 核实、结论）+ `output/对账报告_{date}.md`。15 新增测试（`test_核查报告.py`）。pytest **584 passed**。
 
 ## 建议下一步
 

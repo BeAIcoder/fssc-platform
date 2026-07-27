@@ -23,8 +23,8 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
 
-# 复用平台共享内核，取代下方内联 to_float 副本
-from utils.ledger_utils import to_float
+# 复用平台共享内核，取代下方内联 to_float / load_ledger 副本
+from utils.ledger_utils import to_float, load_ledger_records
 
 import config
 
@@ -42,31 +42,7 @@ HEADER_FILL = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="s
 
 def load_ledger() -> list[dict]:
     """读取台账，返回记录列表。"""
-    records = []
-    for excel_path in sorted(PAYMENT_ACCOUNT_DIR.glob("*.xlsx")):
-        wb = openpyxl.load_workbook(excel_path, read_only=True, data_only=True)
-        for sheet_name in wb.sheetnames:
-            ws = wb[sheet_name]
-            rows = list(ws.iter_rows(min_row=1, values_only=True))
-            if len(rows) < 4:
-                continue
-            headers = [str(h).strip() if h else "" for h in rows[2]]
-            for row in rows[3:]:
-                if not row or not row[0]:
-                    continue
-                first_cell = str(row[0]).strip() if row[0] else ""
-                if "小计" in first_cell or "合计" in first_cell or "总计" in first_cell:
-                    continue
-                record = {}
-                for i, h in enumerate(headers):
-                    if h and i < len(row):
-                        record[h] = row[i]
-                if not record.get("单据编号"):
-                    continue
-                record["_source_file"] = excel_path.name
-                records.append(record)
-        wb.close()
-    return records
+    return load_ledger_records(PAYMENT_ACCOUNT_DIR)
 
 
 def classify_page(text: str) -> str:
