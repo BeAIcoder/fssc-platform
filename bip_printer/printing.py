@@ -1,192 +1,77 @@
-"""BIP 凭证打印 - 打印方法（打印+PDF提取+行选择+断点续打）"""
+"""BIP 凭证打印 - 打印方法（打印+PDF提取+行选择+断点续打）
+
+架构（2026-07-27 子模块拆分）：
+  printing.py          — BIPPrintingMixin 主类（编排器），保持公共API入口
+  printing_extract.py  — PDF目标页提取（3D匹配：期间+凭证号+账簿）+ checkbox全选
+  printing_layout.py   — 分页导航辅助（获取分页信息 + 翻页）
+  printing_batch.py    — 批量处理（期间批量打印 + 批次PDF下载）
+"""
 from __future__ import annotations
 
 import asyncio
-import re
-import shutil
-import time
 import traceback
 from pathlib import Path
 from typing import Optional
 
-import fitz  # PyMuPDF - 用于批次PDF页面提取
+import fitz  # re-exported for test patching compatibility (was module-level before refactor)
+
 from playwright.async_api import (
     Page,
     Frame,
 )
 
 import config
-from bip_printer.models import VoucherRecord, BOOK_SHORT_MAP as _BOOK_SHORT_MAP
+from bip_printer.models import VoucherRecord
 from bip_printer.constants import (
     PRINT_SELECTORS,
-    BIP_PAGE_LIMIT,
-    SLEEP_AFTER_PAGE_TURN,
-    SLEEP_AFTER_SEARCH,
-    SLEEP_AFTER_PRINT_CLICK,
-    SLEEP_AFTER_SELECT_ALL,
-    BATCH_PDF_TIMEOUT_MIN,
-    BATCH_PDF_TIMEOUT_PER_VOUCHER,
-    DISK_SPACE_WARN_BYTES,
-    DISK_SPACE_CRITICAL_BYTES,
     PDF_DOWNLOAD_TIMEOUT_S,
-    PAGE_NAVIGATE_WAIT_S,
     BATCH_PRINT_WAIT_S,
     SINGLE_VOUCHER_MAX_RETRIES,
 )
 from bip_printer.utils import (
-    extract_number as _extract_number,
     verify_pdf_content as _verify_pdf_content,
     log as _log,
 )
 
+# 从子模块导入功能函数
+from bip_printer.printing_extract import (
+    click_header_checkbox as _click_header_checkbox,
+    extract_target_page as _extract_target_page,
+)
+from bip_printer.printing_layout import (
+    get_pagination_info as _get_pagination_info,
+    goto_next_page as _goto_next_page,
+)
+from bip_printer.printing_batch import (
+    process_period_batch as _process_period_batch,
+    print_and_download_batch as _print_and_download_batch,
+)
+
+# ── 向后兼容：测试通过 patch.object(printing_mod, ...) 打桩 ──
+# 这些名称在重构前是 printing.py 的模块级属性，现在已移至子模块。
+# 为保持测试兼容性，在此重新暴露为模块级属性。
+from bip_printer.printing_batch import PDF_DIR  # noqa: F811
+from bip_printer.utils import verify_pdf_content as _verify_pdf_content  # noqa: F811 (already imported above, re-affirm for patch target)
+
 OUTPUT_DIR = config.OUTPUT_DIR
 MATCH_FILE = config.V2_MATCH_FILE
-PDF_DIR = config.BIP_PDF_DIR
+# PDF_DIR 已从 printing_batch 导入（向后兼容打桩），不再在此重复定义
 
 # 凭证数据加载（薄壳委托给 utils，避免循环导入）
 def _load_matched_vouchers():
     from bip_printer.utils import load_matched_vouchers
     return load_matched_vouchers(MATCH_FILE)
 
+
 class BIPPrintingMixin:
-    """BIP 凭证打印 - 打印方法（打印+PDF提取+行选择+断点续打）"""
+    """BIP 凭证打印 - 打印方法（打印+PDF提取+行选择+断点续打）
+
+    方法通过委托给子模块函数实现，保持原有公共API不变。
+    """
 
     async def _click_header_checkbox(self, frame: Frame) -> bool:
-        """点击表头checkbox全选所有搜索结果行
-
-        BIP的fixedDataTable虚拟化渲染导致不在视口内的行没有checkbox。
-        策略：先滚动表格渲染所有行，再点击header_checkbox全选。
-
-        Args:
-            frame: 凭证查询页面frame
-
-        Returns:
-            是否成功点击全选
-        """
-        _log("点击表头checkbox全选...")
-
-        # 先取消所有已勾选
-        try:
-            await frame.evaluate("""() => {
-                document.querySelectorAll('input[type="checkbox"]:checked').forEach(cb => cb.click());
-            }""")
-            await asyncio.sleep(0.3)
-        except Exception:
-            pass
-
-        # 隐藏浮层
-        await self._hide_col_float(frame)
-        await asyncio.sleep(0.2)
-
-        # ── 关键步骤：滚动表格，强制渲染所有虚拟化行 ──
-        try:
-            scroll_result = await frame.evaluate("""() => {
-                const rowsContainer = document.querySelector('.fixedDataTableLayout_rowsContainer');
-                if (!rowsContainer) return {scrolled: false, error: 'no rowsContainer'};
-
-                // 查找内部可滚动的容器
-                const scrollable = rowsContainer.querySelector('.public_fixedDataTable_scrollbarSpacer, .fixedDataTableLayout_topShadow, [class*="scrollbarSpacer"]')
-                    || rowsContainer;
-
-                // 方法1: 触发wheel事件模拟滚动
-                const scrollHeight = rowsContainer.scrollHeight || 0;
-                const clientHeight = rowsContainer.clientHeight || 0;
-
-                // 先滚动到底部，再滚回顶部，确保所有行都被渲染过
-                let maxScroll = scrollHeight - clientHeight;
-                if (maxScroll > 0) {
-                    // 分段滚动，每段触发虚拟化渲染
-                    const step = clientHeight || 200;
-                    for (let pos = 0; pos <= maxScroll; pos += step) {
-                        rowsContainer.scrollTop = pos;
-                        rowsContainer.dispatchEvent(new Event('scroll', {bubbles: true}));
-                    }
-                    // 滚回顶部
-                    rowsContainer.scrollTop = 0;
-                    rowsContainer.dispatchEvent(new Event('scroll', {bubbles: true}));
-                }
-
-                // 方法2: 也尝试触发window级别scroll
-                const body = document.body;
-                const bodyMax = body.scrollHeight - body.clientHeight;
-                if (bodyMax > 0) {
-                    for (let pos = 0; pos <= bodyMax; pos += 200) {
-                        body.scrollTop = pos;
-                    }
-                    body.scrollTop = 0;
-                }
-
-                // 统计渲染后的checkbox数量
-                const cbs = document.querySelectorAll('input[type="checkbox"]');
-                return {scrolled: true, scrollHeight, clientHeight, checkboxCount: cbs.length};
-            }""")
-            if scroll_result and scroll_result.get('scrolled'):
-                _log(f"表格滚动完成: scrollHeight={scroll_result.get('scrollHeight',0)}, checkboxes={scroll_result.get('checkboxCount',0)}", "INFO")
-                await asyncio.sleep(0.5)  # 等待Vue渲染
-        except Exception as e:
-            _log(f"表格滚动失败: {e}", "WARN")
-
-        # 策略1: Playwright locator点击header_checkbox
-        header_cb_selectors = [
-            '[fieldid="bd_voucherlist|checkbox|header_checkbox"]',
-            '[fieldid*="checkbox|header"]',
-            '[fieldid*="header_checkbox"]',
-        ]
-        for sel in header_cb_selectors:
-            try:
-                cb = frame.locator(sel).first
-                if await cb.is_visible(timeout=3000):
-                    await cb.click(force=True, timeout=5000)
-                    _log(f"✅ 全选成功 (Playwright: {sel[:50]})", "OK")
-                    await asyncio.sleep(0.5)
-                    return True
-            except Exception:
-                continue
-
-        # 策略2: JS点击第一个checkbox（通常是header）
-        try:
-            js_result = await frame.evaluate("""() => {
-                const cbs = document.querySelectorAll('input[type="checkbox"]');
-                if (cbs.length > 0) {
-                    cbs[0].click();
-                    return {clicked: true, total: cbs.length};
-                }
-                return {clicked: false, total: 0};
-            }""")
-            if js_result and js_result.get('clicked'):
-                _log(f"✅ 全选成功 (JS: 第1个checkbox, 共{js_result.get('total',0)}个checkbox)", "OK")
-                await asyncio.sleep(0.5)
-                return True
-        except Exception as e:
-            _log(f"JS全选失败: {e}", "WARN")
-
-        # 策略3: 用label/div包裹的checkbox点击
-        try:
-            js_result2 = await frame.evaluate("""() => {
-                // 查找包含"全选"文本的checkbox或附近元素
-                const allEls = document.querySelectorAll('[fieldid*="checkbox"]');
-                for (const el of allEls) {
-                    const fid = el.getAttribute('fieldid') || '';
-                    if (fid.includes('header')) {
-                        // 尝试点击父元素或label
-                        const parent = el.closest('label, .wui-checkbox, [class*="checkbox"]');
-                        if (parent) { parent.click(); return {clicked: true, via: 'parent'}; }
-                        el.click();
-                        return {clicked: true, via: 'self'};
-                    }
-                }
-                return {clicked: false};
-            }""")
-            if js_result2 and js_result2.get('clicked'):
-                _log(f"✅ 全选成功 (label点击, via={js_result2.get('via')})", "OK")
-                await asyncio.sleep(0.5)
-                return True
-        except Exception as e:
-            _log(f"label全选失败: {e}", "WARN")
-
-        _log("无法点击全选checkbox", "ERROR")
-        return False
-
+        """点击表头checkbox全选所有搜索结果行（委托给 printing_extract）"""
+        return await _click_header_checkbox(self, frame)
 
     def _extract_target_page(
         self,
@@ -196,162 +81,30 @@ class BIPPrintingMixin:
         target_book_short: str,
         save_path: Path,
     ) -> dict:
-        """从多页PDF中提取匹配目标期间+凭证号+账簿的页面
+        """从多页PDF中提取匹配目标期间+凭证号+账簿的页面（委托给 printing_extract）"""
+        return _extract_target_page(
+            pdf_bytes=pdf_bytes,
+            target_period=target_period,
+            target_voucher_no=target_voucher_no,
+            target_book_short=target_book_short,
+            save_path=save_path,
+        )
 
-        当BIP打印多行凭证时，生成的PDF包含多页。
-        此方法逐页扫描，用3D匹配（期间+凭证号+账簿）定位目标页，
-        只保存匹配的页面。
+    async def _get_pagination_info(self, frame: Frame) -> dict:
+        """获取BIP表格分页信息（委托给 printing_layout）"""
+        return await _get_pagination_info(frame)
 
-        Args:
-            pdf_bytes: 原始PDF字节数据
-            target_period: 目标期间，如"2026-01"
-            target_voucher_no: 目标凭证号，如"记-5"
-            target_book_short: 目标账簿简称，如"金湾"
-            save_path: 保存路径
+    async def _goto_next_page(self, frame: Frame) -> str:
+        """点击BIP表格的"下一页"按钮（委托给 printing_layout）"""
+        return await _goto_next_page(frame)
 
-        Returns:
-            dict: {"success": bool, "pages_total": int, "pages_matched": int,
-                   "actual_period": str, "actual_voucher_no": str, "actual_book_short": str,
-                   "error": str}
-        """
-        result = {
-            "success": False,
-            "pages_total": 0,
-            "pages_matched": 0,
-            "actual_period": "",
-            "actual_voucher_no": "",
-            "actual_book_short": "",
-            "error": "",
-        }
+    async def _process_period_batch(self, frame, page, vouchers: list, period: str, book_key: str) -> dict:
+        """批量处理：一个期间的所有凭证（委托给 printing_batch）"""
+        return await _process_period_batch(self, frame, page, vouchers, period, book_key)
 
-        try:
-            import fitz as _fitz
-        except ImportError:
-            # 没有fitz，直接保存原始PDF
-            save_path.write_bytes(pdf_bytes)
-            result["error"] = "PyMuPDF未安装，无法提取目标页"
-            result["success"] = True  # 降级：保存全部页面
-            return result
-
-        try:
-            import io
-            doc = _fitz.open(stream=pdf_bytes, filetype="pdf")
-            result["pages_total"] = doc.page_count
-
-            if doc.page_count == 0:
-                doc.close()
-                result["error"] = "PDF无页面"
-                return result
-
-            # 构建匹配变体
-            period_variants = [target_period]
-            if "-" in target_period:
-                period_variants.append(target_period.replace("-", "/"))
-                period_variants.append(target_period.replace("-0", "-"))
-
-            voucher_num = _extract_number(target_voucher_no)  # "5" from "记-5"
-            voucher_patterns = [
-                f"记{voucher_num}号凭证",  # BIP标准格式
-                f"记-{voucher_num}",        # 备选格式
-                f"记_{voucher_num}",        # 备选格式
-            ]
-
-            # 逐页3D匹配
-            matched_pages = []
-            for pi in range(doc.page_count):
-                page_text = doc[pi].get_text()
-
-                # 检查是否包含凭证内容
-                if "记账凭证" not in page_text and "凭证号" not in page_text:
-                    continue
-
-                # 3D匹配：期间 + 凭证号 + 账簿
-                period_ok = any(pv in page_text for pv in period_variants)
-                voucher_ok = any(vp in page_text for vp in voucher_patterns)
-                book_ok = target_book_short in page_text or any(
-                    full_name in page_text
-                    for full_name, short in _BOOK_SHORT_MAP.items()
-                    if short == target_book_short
-                )
-
-                if period_ok and voucher_ok and book_ok:
-                    matched_pages.append(pi)
-                    _log(f"  页{pi+1}/{doc.page_count}: ✅ 3D匹配通过", "OK")
-                else:
-                    # 记录不匹配原因（调试用）
-                    reasons = []
-                    if not period_ok:
-                        reasons.append("期间不匹配")
-                    if not voucher_ok:
-                        reasons.append("凭证号不匹配")
-                    if not book_ok:
-                        reasons.append("账簿不匹配")
-                    _log(f"  页{pi+1}/{doc.page_count}: 跳过 ({', '.join(reasons)})", "INFO")
-
-            result["pages_matched"] = len(matched_pages)
-
-            if matched_pages:
-                # 提取匹配的页面
-                if len(matched_pages) == doc.page_count:
-                    # 全部匹配，直接保存
-                    doc.save(str(save_path), deflate=True, garbage=3)
-                    doc.close()
-                else:
-                    # 只保存匹配的页面
-                    new_doc = _fitz.open()
-                    for pi in matched_pages:
-                        new_doc.insert_pdf(doc, from_page=pi, to_page=pi)
-                    new_doc.save(str(save_path), deflate=True, garbage=3)
-                    new_doc.close()
-                    doc.close()
-
-                # 从匹配页面提取实际值（用于返回）
-                try:
-                    verify_doc = _fitz.open(str(save_path))
-                    all_text = ""
-                    for pi in range(verify_doc.page_count):
-                        all_text += verify_doc[pi].get_text() + "\n"
-                    verify_doc.close()
-
-                    # 提取实际期间
-                    period_match = re.search(r"(20\d{2})/(\d{2})/\d{2}", all_text)
-                    if period_match:
-                        result["actual_period"] = f"{period_match.group(1)}-{period_match.group(2)}"
-                    # 提取实际凭证号
-                    vno_match = re.search(r"记(\d+)号凭证", all_text)
-                    if vno_match:
-                        result["actual_voucher_no"] = f"记-{vno_match.group(1)}"
-                    # 提取实际账簿
-                    book_match = re.search(r"核算单位[：:]\s*(.+?)(?:\n|$)", all_text)
-                    if book_match:
-                        result["actual_book_short"] = _BOOK_SHORT_MAP.get(
-                            book_match.group(1).strip(), book_match.group(1).strip()[:10]
-                        )
-                except Exception:
-                    pass
-
-                result["success"] = True
-                _log(f"✅ 提取目标页: {save_path.name} (从{result['pages_total']}页中提取{len(matched_pages)}页)", "OK")
-            else:
-                # 无匹配页 - 降级保存全部（可能日期格式不同）
-                doc.save(str(save_path), deflate=True, garbage=3)
-                doc.close()
-                result["success"] = True
-                result["error"] = f"未找到3D匹配页，保留全部{result['pages_total']}页(降级)"
-                _log(f"⚠️ 未找到3D匹配页，保留全部{result['pages_total']}页: {save_path.name}", "WARN")
-
-        except Exception as e:
-            result["error"] = f"PDF处理失败: {e}"
-            # 降级：直接保存原始bytes
-            try:
-                save_path.write_bytes(pdf_bytes)
-                result["success"] = True
-            except Exception:
-                result["success"] = False
-            _log(f"PDF提取异常: {e}", "ERROR")
-
-        return result
-
+    async def _print_and_download_batch(self, frame, page, save_name: str, cb_count: int = 0) -> bytes | None:
+        """打印并下载批次PDF（委托给 printing_batch）"""
+        return await _print_and_download_batch(self, frame, page, save_name, cb_count)
 
     async def print_voucher(self, frame: Frame, page: Page, save_name: str, target_period: str = "", voucher: Optional[VoucherRecord] = None) -> bool:
         """全选搜索结果→打印→从多页PDF提取目标页
@@ -916,402 +669,7 @@ class BIPPrintingMixin:
 
         return False
 
-    # ── 分页导航辅助 ──
-
-    async def _get_pagination_info(self, frame: Frame) -> dict:
-        """获取BIP表格分页信息：总行数、当前页、每页行数。
-
-        BIP分页栏通常显示 "共 N 条" 或有 pagination 组件。
-        """
-        try:
-            info = await frame.evaluate("""() => {
-                // 策略1: 查找 "共 N 条" 文本
-                const allEls = document.querySelectorAll('*');
-                let totalRows = 0;
-                for (const el of allEls) {
-                    if (el.children.length > 3) continue;
-                    const t = (el.innerText || '').trim();
-                    const m = t.match(/共\\s*(\\d+)\\s*条/);
-                    if (m && el.offsetWidth > 0) {
-                        totalRows = parseInt(m[1]);
-                        break;
-                    }
-                }
-
-                // 策略2: 通过checkbox数量估算当前页行数
-                const cbs = document.querySelectorAll('input[type="checkbox"]');
-                const currentPageRows = Math.max(0, cbs.length - 1);
-
-                // 策略3: 查找分页组件中的总页数
-                let totalPages = 1;
-                const pageItems = document.querySelectorAll('[class*="pagination"] li, [class*="pager"] li, .wui-pagination-item');
-                if (pageItems.length > 0) {
-                    const lastPage = pageItems[pageItems.length - 1];
-                    const n = parseInt((lastPage.innerText || '').trim());
-                    if (n > 0) totalPages = n;
-                }
-
-                return {totalRows, currentPageRows, totalPages};
-            }""")
-            return info or {"totalRows": 0, "currentPageRows": 0, "totalPages": 1}
-        except Exception:
-            return {"totalRows": 0, "currentPageRows": 0, "totalPages": 1}
-
-    async def _goto_next_page(self, frame: Frame) -> str:
-        """点击BIP表格的"下一页"按钮，翻到下一页。
-
-        Returns:
-            "success"   - 翻页成功
-            "last_page" - 已到最后一页（下一页按钮不可用/不存在）
-            "failed"    - 翻页过程中发生异常/超时
-        """
-        try:
-            result = await frame.evaluate("""() => {
-                // 策略1: 查找 "下一页" 按钮
-                const btns = document.querySelectorAll('button, a, li, span');
-                for (const b of btns) {
-                    const t = (b.innerText || b.title || b.getAttribute('aria-label') || '').trim();
-                    if ((t === '下一页' || t === '>' || t === '›' || t === 'Next')
-                        && b.offsetWidth > 0
-                        && !b.disabled
-                        && !b.classList.contains('disabled')) {
-                        b.click();
-                        return {clicked: true, method: 'text'};
-                    }
-                }
-
-                // 策略2: 查找 pagination 中的 next 按钮
-                const nextSelectors = [
-                    '[class*="pagination"] [class*="next"]',
-                    '[class*="pager"] [class*="next"]',
-                    '.wui-pagination-next',
-                    '[class*="pagination"] li:last-child',
-                    'button[class*="next"]',
-                    '[aria-label="next"]',
-                    '[title="下一页"]',
-                ];
-                for (const sel of nextSelectors) {
-                    const el = document.querySelector(sel);
-                    if (el && el.offsetWidth > 0 && !el.classList.contains('disabled')) {
-                        el.click();
-                        return {clicked: true, method: sel};
-                    }
-                }
-
-                return {clicked: false};
-            }""")
-            if result and result.get("clicked"):
-                _log(f"翻页成功 ({result.get('method', '')})", "INFO")
-                await asyncio.sleep(PAGE_NAVIGATE_WAIT_S)  # 等待新页面数据加载
-                return "success"
-            else:
-                _log("已到最后一页：未找到可用的下一页按钮", "INFO")
-                return "last_page"
-        except Exception as e:
-            _log(f"翻页失败: {e}", "WARN")
-            return "failed"
-
     # ── 主流程：打印所有凭证 ──
-
-    async def _process_period_batch(self, frame, page, vouchers: list, period: str, book_key: str) -> dict:
-        """🚀 批量处理：一个期间的所有凭证 → 一次搜索 + 一次打印 → 多页PDF中提取各凭证页。
-        
-        比逐凭证处理快 10-20 倍（省去 N-1 次搜索+打印+下载）。"""
-        result = {"success": 0, "failed": 0, "skipped": 0}
-        
-        # 0. 磁盘空间检查
-        disk_free = shutil.disk_usage(str(PDF_DIR)).free
-        if disk_free < DISK_SPACE_CRITICAL_BYTES:
-            raise RuntimeError(
-                f"磁盘剩余空间不足 ({disk_free // 1024 // 1024}MB < 100MB)，无法继续打印")
-        if disk_free < DISK_SPACE_WARN_BYTES:
-            _log(f"⚠️ 磁盘剩余空间较低: {disk_free // 1024 // 1024}MB < 500MB", "WARN")
-        
-        # 1. 筛选出缺失的凭证
-        pending = []
-        for v in vouchers:
-            save_name = v.save_name
-            pdf_path = PDF_DIR / f"{save_name}.pdf"
-            if pdf_path.exists() and pdf_path.stat().st_size > 1000:
-                verify = _verify_pdf_content(pdf_path, expected_period=v.period,
-                    expected_voucher_no=v.voucher_no, expected_book_short=v.book_short)
-                if verify["valid"]:
-                    result["skipped"] += 1
-                    continue
-                else:
-                    pdf_path.unlink()
-            pending.append(v)
-        
-        if not pending:
-            _log(f"期间 {period}: 全部已下载 ({len(vouchers)} 个)", "SKIP")
-            return result
-        
-        # 🎯 BIP分页优化：少量凭证(≤5个)直接逐条打印，不走批量（批量只选当前页50条）
-        if len(pending) <= 5:
-            _log(f"期间 {period}: 少量({len(pending)}个)，直接逐条打印(绕过BIP分页限制)", "INFO")
-            for v in pending:
-                if await self.process_single_voucher(v):
-                    result["success"] += 1
-                else:
-                    result["failed"] += 1
-            return result
-        
-        print(f"\n{'┈' * 60}")
-        print(f"  批量打印: {book_key}/{period} | 缺 {len(pending)}/{len(vouchers)} 个")
-        print(f"{'┈' * 60}")
-        
-        # 2. 搜索（清空凭证号，只设期间，让BIP返回该期间所有凭证）
-        try:
-            billcode_inp = frame.locator('[fieldid="bd_voucherlist|billcode"]').first
-            if await billcode_inp.is_visible(timeout=2000):
-                await billcode_inp.click(force=True)
-                await asyncio.sleep(0.1)
-                await billcode_inp.fill("")
-                await asyncio.sleep(0.1)
-        except Exception:
-            pass
-        
-        if not await self.search_voucher(frame, "", target_period=period):
-            _log(f"搜索期间 {period} 失败", "ERROR")
-            result["failed"] += len(pending)
-            return result
-        
-        await asyncio.sleep(SLEEP_AFTER_SEARCH)
-        
-        # 3. 检查返回行数
-        cb_count = 0
-        try:
-            cb_count = await frame.evaluate("""() => {
-                const cbs = document.querySelectorAll('input[type="checkbox"]');
-                return Math.max(0, cbs.length - 1);
-            }""")
-            _log(f"搜索结果: {cb_count} 行", "OK")
-            if cb_count <= 0:
-                _log(f"期间 {period} 无凭证数据，逐个回退处理...", "WARN")
-                for v in pending:
-                    if await self.process_single_voucher(v):
-                        result["success"] += 1
-                    else:
-                        result["failed"] += 1
-                return result
-        except Exception:
-            pass
-        
-        # 4. 分页批量打印（修复：BIP全选只选当前页≤BIP_PAGE_LIMIT条，需逐页打印后合并）
-        batch_name = f"{book_key}_{period}_BATCH"
-        batch_path = PDF_DIR / f"{batch_name}.pdf"
-
-        pagination = await self._get_pagination_info(frame)
-        total_rows = pagination.get("totalRows", 0) or cb_count
-        needs_pagination = total_rows > BIP_PAGE_LIMIT
-
-        if needs_pagination:
-            _log(f"🔑 检测到多页数据 (共{total_rows}行 > 单页{BIP_PAGE_LIMIT}行)，启用分页批量打印", "OK")
-            all_pdf_bytes: list[bytes] = []
-            page_num = 1
-            max_pages = (total_rows + BIP_PAGE_LIMIT - 1) // BIP_PAGE_LIMIT + 1  # 安全上限
-
-            while page_num <= max_pages:
-                _log(f"  分页打印: 第 {page_num}/{max_pages} 页...", "INFO")
-                page_pdf = await self._print_and_download_batch(
-                    frame, page, f"{batch_name}_P{page_num}", cb_count=BIP_PAGE_LIMIT)
-                if page_pdf:
-                    all_pdf_bytes.append(page_pdf)
-                    _log(f"  第 {page_num} 页: 获取 {len(page_pdf)} bytes", "OK")
-                else:
-                    _log(f"  第 {page_num} 页打印失败，停止翻页", "WARN")
-                    break
-
-                # 翻到下一页
-                nav_result = await self._goto_next_page(frame)
-                if nav_result == "last_page":
-                    _log(f"  已到最后一页，当前第 {page_num} 页", "INFO")
-                    break
-                elif nav_result == "failed":
-                    _log(f"  ⚠️ 翻页失败，剩余页面将逐条处理", "WARN")
-                    break
-                page_num += 1
-                await asyncio.sleep(SLEEP_AFTER_PAGE_TURN)
-
-            # 合并所有页的PDF为统一bytes
-            if all_pdf_bytes:
-                merged = fitz.open()
-                corrupted_pages = 0
-                for i, pb in enumerate(all_pdf_bytes):
-                    try:
-                        part = fitz.open(stream=pb, filetype="pdf")
-                        merged.insert_pdf(part)
-                        part.close()
-                    except Exception as e:
-                        corrupted_pages += 1
-                        _log(f"  ⚠️ 第{i+1}页PDF损坏，跳过: {e}", "WARN")
-                if corrupted_pages > 0:
-                    _log(f"  PDF合并: {corrupted_pages}/{len(all_pdf_bytes)} 个片段损坏被跳过", "WARN")
-                pdf_bytes = merged.tobytes() if merged.page_count > 0 else None
-                merged.close()
-                _log(f"分页合并完成: {len(all_pdf_bytes)} 个PDF片段 → {len(pdf_bytes or b'')} bytes", "OK")
-            else:
-                pdf_bytes = None
-        else:
-            # 单页模式（≤50行）：原有逻辑，一次全选打印
-            pdf_bytes = await self._print_and_download_batch(frame, page, batch_name, cb_count=cb_count)
-
-        if not pdf_bytes:
-            _log(f"批量打印失败，逐个回退...", "WARN")
-            await self._close_all_popups(page)
-            await asyncio.sleep(1)
-            for v in pending:
-                if await self.process_single_voucher(v):
-                    result["success"] += 1
-                else:
-                    result["failed"] += 1
-            return result
-        
-        # 5. 从多页PDF中按3D匹配提取各凭证页
-        try:
-            import io
-            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-            total_pages = doc.page_count
-            _log(f"下载完成: {total_pages} 页，开始3D匹配提取...", "OK")
-            
-            # 为每个pending凭证提取匹配页
-            for v in pending:
-                save_name = v.save_name
-                save_path = PDF_DIR / f"{save_name}.pdf"
-                
-                matched_pages = []
-                voucher_num = _extract_number(v.voucher_no)
-                period_variants = [v.period, v.period.replace("-", "/")]
-                
-                for pi in range(total_pages):
-                    page_text = doc[pi].get_text()
-                    if "记账凭证" not in page_text and "凭证号" not in page_text:
-                        continue
-                    
-                    period_ok = any(pv in page_text for pv in period_variants)
-                    voucher_ok = f"记{voucher_num}号凭证" in page_text
-                    book_ok = v.book_short in page_text or any(
-                        full_name in page_text for full_name, short in _BOOK_SHORT_MAP.items()
-                        if short == v.book_short
-                    )
-                    
-                    if period_ok and voucher_ok and book_ok:
-                        matched_pages.append(pi)
-                
-                if matched_pages:
-                    out_doc = fitz.open()
-                    for pi in matched_pages:
-                        out_doc.insert_pdf(doc, from_page=pi, to_page=pi)
-                    out_doc.save(str(save_path), deflate=True, garbage=3)
-                    out_doc.close()
-                    result["success"] += 1
-                    _log(f"  ✅ {v.voucher_no}: 提取 {len(matched_pages)} 页", "OK")
-                else:
-                    result["failed"] += 1
-                    _log(f"  ❌ {v.voucher_no}: 未找到匹配页", "ERROR")
-            
-            # 保存原始批次PDF用于调试
-            batch_path.write_bytes(pdf_bytes)
-            doc.close()
-            
-            # 🔄 批次未匹配的凭证，逐个回退打印
-            failed_vouchers = [v for v in pending if not (PDF_DIR / f"{v.save_name}.pdf").exists()]
-            if failed_vouchers:
-                _log(f"批次未覆盖 {len(failed_vouchers)} 个(高编号/跨页)，逐个回退打印...", "WARN")
-                await self._close_all_popups(page)
-                await asyncio.sleep(1)
-                for v in failed_vouchers:
-                    if await self.process_single_voucher(v):
-                        result["success"] += 1
-                        result["failed"] -= 1  # 修正之前标记的失败
-                    else:
-                        pass  # 保持 failed 状态
-            
-        except Exception as e:
-            _log(f"批次PDF提取失败: {e}，逐个回退...", "ERROR")
-            await self._close_all_popups(page)
-            await asyncio.sleep(1)
-            for v in pending:
-                if await self.process_single_voucher(v):
-                    result["success"] += 1
-                else:
-                    result["failed"] += 1
-        
-        return result
-    
-    
-    async def _print_and_download_batch(self, frame, page, save_name: str, cb_count: int = 0) -> bytes | None:
-        """打印并下载批次PDF，返回PDF bytes。"""
-        pdf_captured = asyncio.Event()
-        captured_bytes = []
-        
-        async def _intercept(route):
-            try:
-                response = await route.fetch()
-                body = await response.body()
-                ct = response.headers.get("content-type", "")
-                if "application/pdf" in ct and len(body) > 500:
-                    captured_bytes.append(body)
-                    pdf_captured.set()
-                await route.fulfill(response=response, body=body)
-            except Exception:
-                try:
-                    await route.continue_()
-                except Exception:
-                    pass
-        
-        patterns = ["**/u8cprint/styletemplate/getPdfContent**", "**/iuap-print-pdf/pdf/print**"]
-        for pat in patterns:
-            try: await self.context.route(pat, _intercept)
-            except: pass
-        
-        # 全选
-        await self._click_header_checkbox(frame)
-        await asyncio.sleep(SLEEP_AFTER_SELECT_ALL)
-        await self._hide_col_float(frame)
-        await self._close_all_popups(page)
-        await asyncio.sleep(SLEEP_AFTER_SEARCH)
-        
-        # 打印
-        try:
-            await frame.evaluate("""() => {
-                const btn = document.querySelector('[fieldid="bd_voucherlist|AcPrintOp_btn"]');
-                if (btn) { btn.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true})); return true; }
-                return false;
-            }""")
-        except:
-            pass
-        
-        await asyncio.sleep(SLEEP_AFTER_PRINT_CLICK)
-        
-        # 等预览页面 + 点下载
-        for _ in range(15):
-            await asyncio.sleep(1)
-            for pg in self.context.pages:
-                if "getPreview" in (pg.url or "") or "printdesign" in (pg.url or ""):
-                    try:
-                        await pg.evaluate("""() => {
-                            for (const b of document.querySelectorAll('button')) {
-                                if ((b.innerText||'').includes('下载')) { b.click(); return true; }
-                            }
-                            return false;
-                        }""")
-                    except: pass
-                    break
-        
-        try:
-            # 自适应超时：基础60s + 每条凭证2s
-            timeout = BATCH_PDF_TIMEOUT_MIN + cb_count * BATCH_PDF_TIMEOUT_PER_VOUCHER
-            await asyncio.wait_for(pdf_captured.wait(), timeout=timeout)
-        except asyncio.TimeoutError:
-            pass
-        
-        for pat in patterns:
-            try: await self.context.unroute(pat)
-            except: pass
-        
-        return captured_bytes[0] if captured_bytes else None
-
 
     async def run(self, book_filter: str = "", test_one: bool = False) -> dict:
         """执行完整的凭证打印流程（支持多账簿切换）
@@ -1489,7 +847,7 @@ class BIPPrintingMixin:
                     # 这样可以避免搜索返回多个历史期间的同一凭证号
 
                     # 按期间批量打印（一个期间一次搜索+一次打印+多页提取）
-                    # 🚀 快20倍：不用每个凭证单独搜索→打印→下载
+                    # 快20倍：不用每个凭证单独搜索→打印→下载
                     if not test_one:
                         # Batch mode: process all vouchers in one period with single print
                         batch_result = await self._process_period_batch(frame, page, group, period, book_key)
@@ -1543,5 +901,3 @@ class BIPPrintingMixin:
             await self.teardown()
 
         return results
-
-
