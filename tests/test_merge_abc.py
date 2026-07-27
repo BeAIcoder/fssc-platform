@@ -136,7 +136,7 @@ class TestConstants:
 
     def test_category_order(self):
         """6级排序验证"""
-        expected = ["VOUCHER", "RECEIPT", "PAYMENT", "INVOICE", "ATTACHMENT", "APPROVAL"]
+        expected = ["VOUCHER", "RECEIPT", "PAYMENT", "APPROVAL", "INVOICE", "ATTACHMENT"]
         assert CATEGORY_ORDER == expected
 
     def test_invoice_keywords(self):

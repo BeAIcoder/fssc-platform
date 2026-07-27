@@ -77,7 +77,7 @@ def test_truth_source_fail_when_absent(tmp_path, monkeypatch):
 
 def test_key_numbers_pass_when_consistent(tmp_path, monkeypatch):
     """文档中 passed 数与实际一致时应 pass。"""
-    (tmp_path / "doc.md").write_text("# 报告\n\n实测 100 passed")
+    (tmp_path / "doc.md").write_text("# 报告\n\n实测 100 passed", encoding="utf-8")
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     r = ci_check.check_key_numbers(actual_tests=100)
     assert r.status == "pass"
@@ -85,7 +85,7 @@ def test_key_numbers_pass_when_consistent(tmp_path, monkeypatch):
 
 def test_key_numbers_warn_when_mismatch(tmp_path, monkeypatch):
     """文档中 passed 数与实际不一致时应 warn。"""
-    (tmp_path / "old.md").write_text("# 旧报告\n\n实测 445 passed")
+    (tmp_path / "old.md").write_text("# 旧报告\n\n实测 445 passed", encoding="utf-8")
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     r = ci_check.check_key_numbers(actual_tests=496)
     assert r.status == "warn"
@@ -95,7 +95,7 @@ def test_key_numbers_warn_when_mismatch(tmp_path, monkeypatch):
 
 def test_key_numbers_ignores_small_numbers(tmp_path, monkeypatch):
     """小于 400 的 passed 数不检查（避免误报）。"""
-    (tmp_path / "doc.md").write_text("小测试 5 passed")
+    (tmp_path / "doc.md").write_text("小测试 5 passed", encoding="utf-8")
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     r = ci_check.check_key_numbers(actual_tests=496)
     assert r.status == "pass"
@@ -125,7 +125,7 @@ def test_key_numbers_handles_multiple_mismatches(tmp_path, monkeypatch):
 def test_legacy_marked_pass_when_all_annotated(tmp_path, monkeypatch):
     """所有历史文档都标注了「历史存档」时应 pass。"""
     for name in ci_check.LEGACY_DOCS[:3]:
-        (tmp_path / name).write_text(f"# {name}\n\n> 历史存档：已不维护")
+        (tmp_path / name).write_text(f"# {name}\n\n> 历史存档：已不维护", encoding="utf-8")
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(ci_check, "LEGACY_DOCS", ci_check.LEGACY_DOCS[:3])
     r = ci_check.check_legacy_docs_marked()
@@ -134,7 +134,7 @@ def test_legacy_marked_pass_when_all_annotated(tmp_path, monkeypatch):
 
 def test_legacy_marked_warn_when_unannotated(tmp_path, monkeypatch):
     """未标注「历史存档」时应 warn。"""
-    (tmp_path / "old.md").write_text("# 旧文档\n\n无标注")
+    (tmp_path / "old.md").write_text("# 旧文档\n\n无标注", encoding="utf-8")
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(ci_check, "LEGACY_DOCS", ["old.md"])
     r = ci_check.check_legacy_docs_marked()
@@ -152,7 +152,7 @@ def test_legacy_marked_skips_missing_files(tmp_path, monkeypatch):
 
 def test_legacy_marked_recognizes_deprecated_keyword(tmp_path, monkeypatch):
     """「已废弃」关键词也应被识别为已标注。"""
-    (tmp_path / "old.md").write_text("# 旧\n\n> 已废弃")
+    (tmp_path / "old.md").write_text("# 旧\n\n> 已废弃", encoding="utf-8")
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(ci_check, "LEGACY_DOCS", ["old.md"])
     r = ci_check.check_legacy_docs_marked()
@@ -209,7 +209,7 @@ def test_get_actual_test_count_returns_none_on_error(monkeypatch):
 def test_run_all_returns_0_when_all_pass(monkeypatch, tmp_path):
     """所有检查 pass 时返回 0。"""
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
-    (tmp_path / "当前进度.md").write_text("# 真相源")
+    (tmp_path / "当前进度.md").write_text("# 真相源", encoding="utf-8")
     monkeypatch.setattr(ci_check, "V1_MATCH_FILE", tmp_path / "no_such.json")
     monkeypatch.setattr(ci_check, "LEGACY_DOCS", [])
     monkeypatch.setattr(ci_check, "_get_actual_test_count", lambda: 100)
@@ -222,7 +222,7 @@ def test_run_all_returns_0_when_all_pass(monkeypatch, tmp_path):
 def test_run_all_returns_1_when_v1_present(monkeypatch, tmp_path):
     """V1 存在（fail）时返回 1。"""
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
-    (tmp_path / "当前进度.md").write_text("# 真相源")
+    (tmp_path / "当前进度.md").write_text("# 真相源", encoding="utf-8")
     fake_v1 = tmp_path / "bip_voucher_match.json"
     fake_v1.write_text("{}")
     monkeypatch.setattr(ci_check, "V1_MATCH_FILE", fake_v1)
@@ -236,7 +236,7 @@ def test_run_all_returns_1_when_v1_present(monkeypatch, tmp_path):
 def test_run_all_warn_does_not_fail(monkeypatch, tmp_path):
     """只有 warn 没有 fail 时返回 0。"""
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
-    (tmp_path / "当前进度.md").write_text("# 真相源")
+    (tmp_path / "当前进度.md").write_text("# 真相源", encoding="utf-8")
     (tmp_path / "old.md").write_text("445 passed")  # 数字不一致 → warn
     monkeypatch.setattr(ci_check, "V1_MATCH_FILE", tmp_path / "no_such.json")
     monkeypatch.setattr(ci_check, "LEGACY_DOCS", [])

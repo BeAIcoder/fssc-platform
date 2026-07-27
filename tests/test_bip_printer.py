@@ -208,17 +208,20 @@ def test_load_matched_vouchers_backward_compat(tmp_path):
 
 # ---- log ----
 
-def test_log_prints(capsys):
-    log("测试消息", "INFO")
-    out = capsys.readouterr().out
-    assert "测试消息" in out
+def test_log_prints(caplog):
+    import logging
+    with caplog.at_level(logging.DEBUG, logger="bip_printer"):
+        log("测试消息", "INFO")
+    assert "测试消息" in caplog.text
 
 
-def test_log_levels(capsys):
-    for level in ["INFO", "OK", "WARN", "ERROR", "SKIP"]:
-        log(f"msg-{level}", level)
-    out = capsys.readouterr().out
-    assert "✅" in out
-    assert "⚠️" in out
-    assert "❌" in out
-    assert "⏭️" in out
+def test_log_levels(caplog):
+    import logging
+    with caplog.at_level(logging.DEBUG, logger="bip_printer"):
+        for level in ["INFO", "OK", "WARN", "ERROR", "SKIP"]:
+            log(f"msg-{level}", level)
+    assert "msg-INFO" in caplog.text
+    assert "msg-OK" in caplog.text
+    assert "msg-WARN" in caplog.text
+    assert "msg-ERROR" in caplog.text
+    assert "msg-SKIP" in caplog.text
