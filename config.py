@@ -4,11 +4,15 @@ from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
 
-# ── PyInstaller onefile 兼容：EXE 模式下 BASE_DIR 指向 EXE 所在目录 ──
+# ── PyInstaller 兼容：区分运行时目录与打包数据目录 ──
+# BASE_DIR = EXE 所在目录（运行时：.env, output/, browsers/）
+# DATA_DIR = 打包数据目录（PyInstaller 6.x 的 _internal/，含 company_codes.json 等）
 if getattr(sys, 'frozen', False):
     _EXE_DIR = Path(sys.executable).resolve().parent
+    _DATA_DIR = Path(getattr(sys, '_MEIPASS', _EXE_DIR))
 else:
     _EXE_DIR = Path(__file__).resolve().parent
+    _DATA_DIR = _EXE_DIR
 
 # 从 EXE 所在目录加载 .env
 _env_path = _EXE_DIR / ".env"
@@ -21,6 +25,7 @@ if _cwd_env.exists() and _cwd_env.resolve() != _env_path.resolve():
     load_dotenv(_cwd_env, override=True)
 
 BASE_DIR = _EXE_DIR
+DATA_DIR = _DATA_DIR
 
 # --- 门户与 FSSC 地址 ---
 PORTAL_URL = os.getenv("PORTAL_URL", "http://portal.REDACTED_DOMAIN.com")
@@ -28,9 +33,10 @@ FSSC_BASE_URL = os.getenv("FSSC_BASE_URL", "http://fssc.REDACTED_DOMAIN.com")
 FSSC_URL = FSSC_BASE_URL  # 兼容旧代码
 FSSC_LOGIN_URL = f"{FSSC_BASE_URL}/login"
 
-# --- 登录凭据 ---
-USERNAME = os.getenv("USERNAME", "")
-PASSWORD = os.getenv("PASSWORD", "")
+# --- 登录凭据（支持 ENC: 加密格式，透明解密）---
+from secrets_manager import decrypt_env
+USERNAME = decrypt_env("USERNAME", "")
+PASSWORD = decrypt_env("PASSWORD", "")
 
 # --- 数据查询日期范围 ---
 DATE_START = os.getenv("DATE_START", "2026-01-01")
@@ -85,7 +91,7 @@ def log_operation_safe(operation: str, detail: str = ""):
 
 
 # --- 公司代码映射 ---
-COMPANY_CODE_MAP_FILE = BASE_DIR / "company_codes.json"
+COMPANY_CODE_MAP_FILE = DATA_DIR / "company_codes.json"
 
 # --- 云南项目过滤 ---
 YUNNAN_KEYWORDS = os.getenv("YUNNAN_KEYWORDS", "云南,示例,曲靖,昆明,大理,丽江,版纳,保山,昭通,玉溪,普洱,临沧,文山,红河,德宏,楚雄,迪庆,怒江,西双版纳").split(",")
@@ -193,4 +199,5 @@ def validate_config():
         raise EnvironmentError("\n".join(errors))
 
 
-ensure_directories()
+# 注意：ensure_directories() 不再在模块导入时调用（避免 import 副作用），
+# 改由主入口（main.py / run_platform.py）在启动时显式调用。
