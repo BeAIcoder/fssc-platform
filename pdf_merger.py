@@ -6,6 +6,7 @@ from pypdf import PdfReader, PdfWriter
 
 from attachment_manager import MergeResult
 from logger import log_operation, log_error, log_audit
+from utils.pdf_utils import merge_pdfs as _merge_pdfs_util
 
 # 支持的图片扩展名
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif"}
@@ -39,7 +40,8 @@ class PDFMerger:
         """将多个文件合并为一个 PDF。
 
         对于 PDF 文件直接合并；对于图片文件尝试转换为 PDF 后合并；
-        不支持的格式跳过并记录警告。
+        对于 DOCX/DOC 文件尝试转换为 PDF 后合并；
+        不支持的格式跳过。
 
         Args:
             file_paths: 待合并文件路径列表。
@@ -54,60 +56,14 @@ class PDFMerger:
             log_error("合并PDF", "文件列表为空")
             return False
 
-        writer = PdfWriter()
-        merged_count = 0
-        skipped_files: list[str] = []
+        ok, _ = _merge_pdfs_util([Path(f) for f in file_paths], Path(output_path))
 
-        for file_path in file_paths:
-            path = Path(file_path)
-            if not path.exists():
-                log_error("合并PDF", f"文件不存在: {file_path}")
-                skipped_files.append(file_path)
-                continue
-
-            ext = path.suffix.lower()
-
-            if ext == ".pdf":
-                # 直接合并 PDF
-                if self._append_pdf(writer, file_path):
-                    merged_count += 1
-                else:
-                    skipped_files.append(file_path)
-
-            elif ext in _IMAGE_EXTENSIONS:
-                # 图片转 PDF 后合并
-                pdf_path = self._image_to_pdf(file_path)
-                if pdf_path and self._append_pdf(writer, pdf_path):
-                    merged_count += 1
-                else:
-                    skipped_files.append(file_path)
-
-            else:
-                log_error(
-                    "合并PDF",
-                    f"不支持的文件格式: {ext}，跳过 {file_path}",
-                )
-                skipped_files.append(file_path)
-
-        if merged_count == 0:
+        if ok:
+            log_operation("合并PDF完成", f"成功合并 {len(file_paths)} 个文件")
+        else:
             log_error("合并PDF", "没有成功合并任何文件")
-            return False
 
-        # 写入合并后的 PDF
-        try:
-            output = Path(output_path)
-            output.parent.mkdir(parents=True, exist_ok=True)
-            with open(output_path, "wb") as f:
-                writer.write(f)
-            log_operation(
-                "合并PDF完成",
-                f"成功合并 {merged_count} 个文件"
-                + (f"，跳过 {len(skipped_files)} 个" if skipped_files else ""),
-            )
-            return True
-        except Exception as e:
-            log_error("写入合并PDF失败", e)
-            return False
+        return ok
 
     def validate_pdf(self, filepath: str) -> bool:
         """验证 PDF 文件是否有效。

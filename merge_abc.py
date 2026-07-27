@@ -31,7 +31,7 @@ from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
 
 # 复用平台共享内核（utils/*），取代下方内联副本，避免重复实现漂移
-from utils.ledger_utils import to_float
+from utils.ledger_utils import to_float, load_ledger_records
 from utils.pdf_utils import merge_pdfs as merge_files_to_pdf
 
 import config
@@ -151,44 +151,9 @@ def classify_file(filename: str, doc_no: str) -> str:
 
 # ── 台账读取 ──
 
-def load_ledger_records() -> list[dict]:
+def load_ledger_records_from_dir() -> list[dict]:
     """读取 paymentAccount/ 下所有台账Excel，合并为统一记录列表。"""
-    records = []
-
-    for excel_path in sorted(PAYMENT_ACCOUNT_DIR.glob("*.xlsx")):
-        wb = openpyxl.load_workbook(excel_path, read_only=True, data_only=True)
-        for sheet_name in wb.sheetnames:
-            ws = wb[sheet_name]
-            rows = list(ws.iter_rows(min_row=1, values_only=True))
-            if len(rows) < 4:
-                continue
-
-            # 第3行是表头
-            headers = [str(h).strip() if h else "" for h in rows[2]]
-
-            # 第4行起是数据
-            for row in rows[3:]:
-                if not row or not row[0]:
-                    continue
-                first_cell = str(row[0]).strip() if row[0] else ""
-                if "小计" in first_cell or "合计" in first_cell or "总计" in first_cell:
-                    continue
-
-                record = {}
-                for i, h in enumerate(headers):
-                    if h and i < len(row):
-                        record[h] = row[i]
-
-                if not record.get("单据编号"):
-                    continue
-
-                record["_source_file"] = excel_path.name
-                record["_sheet_name"] = sheet_name
-                records.append(record)
-
-        wb.close()
-
-    return records
+    return load_ledger_records(PAYMENT_ACCOUNT_DIR)
 
 
 # ── 匹配索引构建 ──
@@ -675,7 +640,7 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                 d = fitz.open(str(pf))
                 pay_hashes.add(hashlib.sha256((d[0].get_text() or "")[:500].encode()).hexdigest())
                 d.close()
-            except: pass
+            except Exception as e: print(f"  ⚠️ 计算PAYMENT哈希失败: {e}")
         deduped = []
         for af in result["APPROVAL"]:
             keep = True
@@ -685,7 +650,7 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                 d.close()
                 if ah in pay_hashes:
                     keep = False  # 首页与PAYMENT相同→重复
-            except: pass
+            except Exception as e: print(f"  ⚠️ 计算APPROVAL哈希失败: {e}")
             if keep:
                 deduped.append(af)
         result["APPROVAL"] = deduped
@@ -700,7 +665,7 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                 d = fitz.open(str(pf))
                 pay_hashes.add(hashlib.sha256((d[0].get_text() or "")[:500].encode()).hexdigest())
                 d.close()
-            except: pass
+            except Exception as e: print(f"  ⚠️ 计算PAYMENT哈希失败(records): {e}")
         # 第二轮: 检查APPROVAL内部重复 + 移除与PAYMENT相同的
         deduped2 = []
         seen_app_hashes = set()
@@ -802,7 +767,8 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                     doc = fitz.open(str(print_pdf))
                     pc = doc.page_count
                     doc.close()
-                except:
+                except Exception as e:
+                    print(f"  ⚠️ 打开print_文件失败 {print_pdf}: {e}")
                     pc = 1
                 if pc > 1:
                     _, approval_pdf = split_print_pdf(print_pdf)
@@ -823,7 +789,7 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                 d.close()
                 if text.strip():
                     pay_hashes.add(hashlib.sha256(text.encode()).hexdigest())
-            except: pass
+            except Exception as e: print(f"  ⚠️ 计算PAYMENT哈希失败(最终去重): {e}")
         deduped_app = []
         for af in result["APPROVAL"]:
             keep = True
@@ -833,8 +799,8 @@ def collect_record_files(record: dict, bip_index: dict, receipt_index: dict) -> 
                 d.close()
                 if text.strip() and hashlib.sha256(text.encode()).hexdigest() in pay_hashes:
                     # 只去重首页内容完全相同的(单页print_的payment+approval是同一文件→保留)
-                    keep = False
-            except: pass
+                        keep = False
+            except Exception as e: print(f"  ⚠️ 计算APPROVAL哈希失败(最终去重): {e}")
             if keep:
                 deduped_app.append(af)
         if deduped_app:  # 去重后为空才不加，否则保留
@@ -1004,7 +970,7 @@ def main():
 
     # 1. 加载台账
     print("\n📋 加载台账...")
-    records = load_ledger_records()
+    records = load_ledger_records_from_dir()
     print(f"   台账记录: {len(records)} 条")
 
     if not records:
