@@ -28,14 +28,14 @@ import fitz  # PyMuPDF
 
 from receipt_cutter import ReceiptCutter, ReceiptSlice
 from ledger_reader import PaymentRecord
+from utils.text_utils import normalize_company_name
+import config
 
 
-# ── 项目路径 ──
-PROJECT_ROOT = Path(__file__).resolve().parent
-OUTPUT_DIR = PROJECT_ROOT / "output"
-RECEIPT_DIR = OUTPUT_DIR / "BankReceipt"
-TMP_EXTRACT_DIR = RECEIPT_DIR / "_tmp_extract"
-MATCH_DIR = OUTPUT_DIR / "BankReceiptMatch"
+# ── 项目路径（统一从 config.py 读取） ──
+RECEIPT_DIR = config.RECEIPT_DIR
+TMP_EXTRACT_DIR = config.TMP_EXTRACT_DIR
+MATCH_DIR = config.MATCH_DIR
 
 # 中行回单（不在 _tmp_extract 里）
 BOC_RECEIPT_FILES = [
@@ -314,15 +314,8 @@ class WeightedMatchEngine:
 
     @staticmethod
     def _clean_name(name: str) -> str:
-        """清理名称用于模糊匹配——去掉常见后缀"""
-        if not name:
-            return ""
-        name = str(name).strip()
-        for suffix in ["有限公司", "有限责任公司", "股份有限公司", "（", "(", "分公司"]:
-            idx = name.find(suffix)
-            if idx > 0:
-                name = name[:idx]
-        return name.strip()
+        """清理名称用于模糊匹配——委托给统一的 normalize_company_name"""
+        return normalize_company_name(name)
 
     # ── 评分方法 ──
 

@@ -35,6 +35,8 @@ from dataclasses import dataclass
 
 import fitz  # PyMuPDF
 
+from utils.text_utils import normalize_company_name
+
 
 # ───────────────────────────── 常量 ─────────────────────────────
 
@@ -148,8 +150,9 @@ class ReceiptSlice:
     def _clean_name(self, name: str) -> str:
         if not name:
             return ""
-        return (name.replace('示例商业管理有限公司', '示例')
-                     .strip().rstrip('。'))
+        # 先做特定别名替换（优先于通用后缀剥离），再做通用标准化
+        name = name.replace('示例商业管理有限公司', '示例')
+        return normalize_company_name(name).strip().rstrip('。')
 
     def _infer_doc_type(self) -> str:
         remark = (self.remark or "").lower()
