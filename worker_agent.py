@@ -115,28 +115,17 @@ class WorkerAgent:
         self._status_tracker = status_tracker
         self._audit_logger = audit_logger
 
-    async def process_record(self, record: dict, save_dir: str) -> dict:
-        """处理付款池会计单条记录的完整流水线。
+    # ── 步骤子方法 ──
 
-        步骤：
-        1. 通过 viewDocDetail 打开工单详情页
-        2. 打印完整审批历史表单为 PDF
-        3. 下载详情页中的所有附件/发票
-        4. 导出关联的申请单（业务招待申请单/出差申请单）及审批表为 PDF
-        5. 关闭详情页
-        6. 合并打印 PDF 与附件为单个 PDF
-        7. 更新整体状态
-
-        文件按项目归属和费用类别组织：
-        {save_dir}/{项目名}/{招待费|差旅费}/{单据编号}/
+    def _init_record_result(self, record: dict, save_dir: str) -> tuple[str, str, str]:
+        """提取记录字段、构建保存目录、创建初始结果字典。
 
         Args:
-            record: 工单记录字典，需包含 document_no、source_document_type、
-                    source_document_id、company_code、business_source 字段。
+            record: 工单记录字典。
             save_dir: 文件保存根目录。
 
         Returns:
-            处理结果字典，包含各步骤状态和路径。
+            (record_id, record_save_dir, result) 三元组。
         """
         document_no = record.get("document_no", "")
         record_id = document_no
@@ -174,169 +163,211 @@ class WorkerAgent:
             f"类别: {result['fee_category']})",
         )
 
-        # 使用页面操作锁保护整个记录处理流程，确保同一时间只有一个 Worker 操作主 Page
-        # 当前架构下所有组件（DetailPageHandler、AttachmentManager 等）共享主 Page，
-        # 必须互斥访问以避免并发冲突
-        async with self._bm.page_operation(f"Worker-{self.agent_id} 处理 {document_no}"):
+        return record_id, record_save_dir, result
 
-            # ---- 步骤 1：打开工单详情页 ----
-            detail_frame = None
-            opened_doc_no = None
-            for detail_attempt in range(2):
-                try:
-                    self._status_tracker.update_status(record_id, "print_status", "in_progress")
-                    self._audit_logger.log_operation("print", "开始打开详情页", record_id, "success")
+    async def _open_detail_page(self, record: dict, document_no: str, record_id: str, result: dict):
+        """打开工单详情页（含重试）。
 
-                    detail_frame, opened_doc_no = await self._detail_handler.open_detail_by_record(record)
-                    if detail_frame:
-                        result["document_no"] = opened_doc_no or document_no
-                        log_operation(f"Worker-{self.agent_id}", "详情页打开成功")
-                        break
-                except Exception as e:
-                    if detail_attempt < 1:
-                        log_operation(f"Worker-{self.agent_id}", f"详情页打开失败，等待重试: {e}")
-                        await asyncio.sleep(2)
-                        continue
-                    else:
-                        raise
-            else:
-                if not detail_frame:
-                    raise RuntimeError("打开工单详情页失败: 详情页未加载")
+        Args:
+            record: 工单记录字典。
+            document_no: 单据编号。
+            record_id: 记录标识（用于状态追踪）。
+            result: 结果字典（将更新 document_no）。
 
-            if not detail_frame:
-                raise RuntimeError("打开工单详情页失败")
+        Returns:
+            详情页 frame 对象。
 
-            # ---- 步骤 2：打印审批历史表单 ----
-            print_pdf_path = str(Path(record_save_dir) / f"print_{document_no}.pdf")
+        Raises:
+            RuntimeError: 详情页打开失败。
+        """
+        detail_frame = None
+        opened_doc_no = None
+        for detail_attempt in range(2):
             try:
-                print_ok = await self._detail_handler.print_approval_history(
-                    detail_frame, document_no, print_pdf_path,
-                )
-                if print_ok:
-                    result["print_status"] = "completed"
-                    result["pdf_path"] = print_pdf_path
-                    self._status_tracker.update_status(record_id, "print_status", "completed")
-                    self._audit_logger.log_operation("print", "审批历史打印成功", record_id, "success")
-                else:
-                    raise RuntimeError("打印审批历史表单失败")
+                self._status_tracker.update_status(record_id, "print_status", "in_progress")
+                self._audit_logger.log_operation("print", "开始打开详情页", record_id, "success")
+
+                detail_frame, opened_doc_no = await self._detail_handler.open_detail_by_record(record)
+                if detail_frame:
+                    result["document_no"] = opened_doc_no or document_no
+                    log_operation(f"Worker-{self.agent_id}", "详情页打开成功")
+                    break
             except Exception as e:
-                result["print_status"] = "failed"
-                result["error_messages"].append(f"打印审批历史失败: {e}")
-                self._status_tracker.update_status(record_id, "print_status", "failed", error=str(e))
-                self._audit_logger.log_operation("print", f"打印审批历史失败: {e}", record_id, "failure", error=str(e))
-
-            # ---- 步骤 3：下载附件和发票 ----
-            attachments: list[AttachmentInfo] = []
-            try:
-                self._status_tracker.update_status(record_id, "attachment_status", "in_progress")
-                self._audit_logger.log_operation("download", "开始下载附件", record_id, "success")
-
-                attachments = await self._attachment_manager.download_detail_attachments(
-                    detail_frame, document_no, record_save_dir,
-                )
-
-                if attachments:
-                    success_count = sum(1 for a in attachments if a.is_success)
-                    fail_count = len(attachments) - success_count
-
-                    if fail_count == 0:
-                        result["attachment_status"] = "completed"
-                        self._status_tracker.update_status(record_id, "attachment_status", "completed")
-                    elif success_count > 0:
-                        result["attachment_status"] = "completed"
-                        result["error_messages"].append(f"部分附件下载失败({fail_count}/{len(attachments)})")
-                        self._status_tracker.update_status(
-                            record_id, "attachment_status", "completed",
-                            error=f"部分失败({fail_count}/{len(attachments)})",
-                        )
-                    else:
-                        result["attachment_status"] = "failed"
-                        result["error_messages"].append("所有附件下载失败")
-                        self._status_tracker.update_status(
-                            record_id, "attachment_status", "failed",
-                            error="所有附件下载失败",
-                        )
-
-                    self._audit_logger.log_operation(
-                        "download",
-                        f"附件下载完成: 成功{success_count}/{len(attachments)}",
-                        record_id,
-                        "success" if fail_count == 0 else "warning",
-                    )
+                if detail_attempt < 1:
+                    log_operation(f"Worker-{self.agent_id}", f"详情页打开失败，等待重试: {e}")
+                    await asyncio.sleep(2)
+                    continue
                 else:
+                    raise
+        else:
+            if not detail_frame:
+                raise RuntimeError("打开工单详情页失败: 详情页未加载")
+
+        if not detail_frame:
+            raise RuntimeError("打开工单详情页失败")
+
+        return detail_frame
+
+    async def _print_approval(self, detail_frame, document_no: str, save_dir: str, record_id: str, result: dict) -> None:
+        """打印审批历史表单为 PDF 并更新结果。
+
+        Args:
+            detail_frame: 详情页 frame。
+            document_no: 单据编号。
+            save_dir: 记录保存目录。
+            record_id: 记录标识。
+            result: 结果字典。
+        """
+        print_pdf_path = str(Path(save_dir) / f"print_{document_no}.pdf")
+        try:
+            print_ok = await self._detail_handler.print_approval_history(
+                detail_frame, document_no, print_pdf_path,
+            )
+            if print_ok:
+                result["print_status"] = "completed"
+                result["pdf_path"] = print_pdf_path
+                self._status_tracker.update_status(record_id, "print_status", "completed")
+                self._audit_logger.log_operation("print", "审批历史打印成功", record_id, "success")
+            else:
+                raise RuntimeError("打印审批历史表单失败")
+        except Exception as e:
+            result["print_status"] = "failed"
+            result["error_messages"].append(f"打印审批历史失败: {e}")
+            self._status_tracker.update_status(record_id, "print_status", "failed", error=str(e))
+            self._audit_logger.log_operation("print", f"打印审批历史失败: {e}", record_id, "failure", error=str(e))
+
+    async def _download_attachments(self, detail_frame, document_no: str, save_dir: str, record_id: str, result: dict) -> None:
+        """下载详情页中的所有附件/发票并更新结果。
+
+        Args:
+            detail_frame: 详情页 frame。
+            document_no: 单据编号。
+            save_dir: 记录保存目录。
+            record_id: 记录标识。
+            result: 结果字典。
+        """
+        attachments: list[AttachmentInfo] = []
+        try:
+            self._status_tracker.update_status(record_id, "attachment_status", "in_progress")
+            self._audit_logger.log_operation("download", "开始下载附件", record_id, "success")
+
+            attachments = await self._attachment_manager.download_detail_attachments(
+                detail_frame, document_no, save_dir,
+            )
+
+            if attachments:
+                success_count = sum(1 for a in attachments if a.is_success)
+                fail_count = len(attachments) - success_count
+
+                if fail_count == 0:
                     result["attachment_status"] = "completed"
                     self._status_tracker.update_status(record_id, "attachment_status", "completed")
-                    self._audit_logger.log_operation("download", "无附件需下载", record_id, "success")
-
-            except Exception as e:
-                result["attachment_status"] = "failed"
-                result["error_messages"].append(f"附件下载异常: {e}")
-                self._status_tracker.update_status(record_id, "attachment_status", "failed", error=str(e))
-                self._audit_logger.log_operation("download", f"附件下载异常: {e}", record_id, "failure", error=str(e))
-
-            # ---- 步骤 4：导出申请单（业务招待申请单/出差申请单）及审批表 ----
-            try:
-                self._status_tracker.update_status(record_id, "application_status", "in_progress")
-                self._audit_logger.log_operation("application", "开始导出申请单", record_id, "success")
-
-                application_results = await self._application_exporter.export_application_forms(
-                    detail_frame, document_no, business_source, record_save_dir,
-                )
-
-                result["application_results"] = application_results
-                if application_results:
-                    success_count = sum(1 for r in application_results if r.get("is_success"))
-                    fail_count = len(application_results) - success_count
-
-                    if fail_count == 0:
-                        result["application_status"] = "completed"
-                        self._status_tracker.update_status(record_id, "application_status", "completed")
-                    elif success_count > 0:
-                        result["application_status"] = "completed"
-                        result["error_messages"].append(f"部分申请单导出失败({fail_count}/{len(application_results)})")
-                        self._status_tracker.update_status(
-                            record_id, "application_status", "completed",
-                            error=f"部分失败({fail_count}/{len(application_results)})",
-                        )
-                    else:
-                        result["application_status"] = "failed"
-                        result["error_messages"].append("所有申请单导出失败")
-                        self._status_tracker.update_status(
-                            record_id, "application_status", "failed",
-                            error="所有申请单导出失败",
-                        )
-
-                    self._audit_logger.log_operation(
-                        "application",
-                        f"申请单导出完成: 成功{success_count}/{len(application_results)}",
-                        record_id,
-                        "success" if fail_count == 0 else "warning",
+                elif success_count > 0:
+                    result["attachment_status"] = "completed"
+                    result["error_messages"].append(f"部分附件下载失败({fail_count}/{len(attachments)})")
+                    self._status_tracker.update_status(
+                        record_id, "attachment_status", "completed",
+                        error=f"部分失败({fail_count}/{len(attachments)})",
                     )
                 else:
+                    result["attachment_status"] = "failed"
+                    result["error_messages"].append("所有附件下载失败")
+                    self._status_tracker.update_status(
+                        record_id, "attachment_status", "failed",
+                        error="所有附件下载失败",
+                    )
+
+                self._audit_logger.log_operation(
+                    "download",
+                    f"附件下载完成: 成功{success_count}/{len(attachments)}",
+                    record_id,
+                    "success" if fail_count == 0 else "warning",
+                )
+            else:
+                result["attachment_status"] = "completed"
+                self._status_tracker.update_status(record_id, "attachment_status", "completed")
+                self._audit_logger.log_operation("download", "无附件需下载", record_id, "success")
+
+        except Exception as e:
+            result["attachment_status"] = "failed"
+            result["error_messages"].append(f"附件下载异常: {e}")
+            self._status_tracker.update_status(record_id, "attachment_status", "failed", error=str(e))
+            self._audit_logger.log_operation("download", f"附件下载异常: {e}", record_id, "failure", error=str(e))
+
+    async def _export_applications(self, detail_frame, document_no: str, business_source: str, save_dir: str, record_id: str, result: dict) -> None:
+        """导出关联的申请单及审批表并更新结果。
+
+        Args:
+            detail_frame: 详情页 frame。
+            document_no: 单据编号。
+            business_source: 业务来源。
+            save_dir: 记录保存目录。
+            record_id: 记录标识。
+            result: 结果字典。
+        """
+        try:
+            self._status_tracker.update_status(record_id, "application_status", "in_progress")
+            self._audit_logger.log_operation("application", "开始导出申请单", record_id, "success")
+
+            application_results = await self._application_exporter.export_application_forms(
+                detail_frame, document_no, business_source, save_dir,
+            )
+
+            result["application_results"] = application_results
+            if application_results:
+                success_count = sum(1 for r in application_results if r.get("is_success"))
+                fail_count = len(application_results) - success_count
+
+                if fail_count == 0:
                     result["application_status"] = "completed"
                     self._status_tracker.update_status(record_id, "application_status", "completed")
-                    self._audit_logger.log_operation("application", "无申请单需导出", record_id, "success")
+                elif success_count > 0:
+                    result["application_status"] = "completed"
+                    result["error_messages"].append(f"部分申请单导出失败({fail_count}/{len(application_results)})")
+                    self._status_tracker.update_status(
+                        record_id, "application_status", "completed",
+                        error=f"部分失败({fail_count}/{len(application_results)})",
+                    )
+                else:
+                    result["application_status"] = "failed"
+                    result["error_messages"].append("所有申请单导出失败")
+                    self._status_tracker.update_status(
+                        record_id, "application_status", "failed",
+                        error="所有申请单导出失败",
+                    )
 
-            except Exception as e:
-                result["application_status"] = "failed"
-                result["error_messages"].append(f"申请单导出异常: {e}")
-                self._status_tracker.update_status(record_id, "application_status", "failed", error=str(e))
-                self._audit_logger.log_operation("application", f"申请单导出异常: {e}", record_id, "failure", error=str(e))
+                self._audit_logger.log_operation(
+                    "application",
+                    f"申请单导出完成: 成功{success_count}/{len(application_results)}",
+                    record_id,
+                    "success" if fail_count == 0 else "warning",
+                )
+            else:
+                result["application_status"] = "completed"
+                self._status_tracker.update_status(record_id, "application_status", "completed")
+                self._audit_logger.log_operation("application", "无申请单需导出", record_id, "success")
 
-            # ---- 步骤 5：关闭详情页 ----
-            try:
-                await self._detail_handler.close_detail()
-            except Exception as e:
-                log_error(f"Worker-{self.agent_id} 关闭详情页失败", e)
+        except Exception as e:
+            result["application_status"] = "failed"
+            result["error_messages"].append(f"申请单导出异常: {e}")
+            self._status_tracker.update_status(record_id, "application_status", "failed", error=str(e))
+            self._audit_logger.log_operation("application", f"申请单导出异常: {e}", record_id, "failure", error=str(e))
 
-        # ---- 步骤 6：合并打印 PDF 与附件为单个 PDF ----
-        if result["attachment_status"] in ("completed",) and Path(record_save_dir).exists():
+    def _merge_record_files(self, record_id: str, save_dir: str, result: dict) -> None:
+        """合并打印 PDF 与附件为单个 PDF 并更新结果。
+
+        Args:
+            record_id: 记录标识。
+            save_dir: 记录保存目录。
+            result: 结果字典。
+        """
+        if result["attachment_status"] in ("completed",) and Path(save_dir).exists():
             try:
                 self._status_tracker.update_status(record_id, "merge_status", "in_progress")
                 self._audit_logger.log_operation("merge", "开始合并PDF", record_id, "success")
 
                 merge_result = self._pdf_merger.merge_record_files(
-                    record_id, record_save_dir, record_save_dir,
+                    record_id, save_dir, save_dir,
                 )
 
                 if merge_result.is_success:
@@ -368,7 +399,13 @@ class WorkerAgent:
             result["merge_status"] = "completed"
             self._status_tracker.update_status(record_id, "merge_status", "completed")
 
-        # ---- 步骤 7：更新整体状态 ----
+    def _compute_overall_status(self, record_id: str, result: dict) -> None:
+        """根据各步骤状态确定整体状态。
+
+        Args:
+            record_id: 记录标识。
+            result: 结果字典。
+        """
         current_status = self._status_tracker.get_status(record_id)
         if current_status is not None:
             result["overall_status"] = current_status.overall_status
@@ -385,6 +422,65 @@ class WorkerAgent:
                 result["overall_status"] = "partial" if any(s == "completed" for s in statuses) else "failed"
             else:
                 result["overall_status"] = "processing"
+
+    # ── 主入口 ──
+
+    async def process_record(self, record: dict, save_dir: str) -> dict:
+        """处理付款池会计单条记录的完整流水线。
+
+        步骤：
+        1. 通过 viewDocDetail 打开工单详情页
+        2. 打印完整审批历史表单为 PDF
+        3. 下载详情页中的所有附件/发票
+        4. 导出关联的申请单（业务招待申请单/出差申请单）及审批表为 PDF
+        5. 关闭详情页
+        6. 合并打印 PDF 与附件为单个 PDF
+        7. 更新整体状态
+
+        文件按项目归属和费用类别组织：
+        {save_dir}/{项目名}/{招待费|差旅费}/{单据编号}/
+
+        Args:
+            record: 工单记录字典，需包含 document_no、source_document_type、
+                    source_document_id、company_code、business_source 字段。
+            save_dir: 文件保存根目录。
+
+        Returns:
+            处理结果字典，包含各步骤状态和路径。
+        """
+        # 步骤 0：提取字段、构建目录、初始化结果
+        record_id, record_save_dir, result = self._init_record_result(record, save_dir)
+        document_no = record.get("document_no", "")
+        business_source = record.get("business_source", "")
+
+        # 使用页面操作锁保护整个记录处理流程，确保同一时间只有一个 Worker 操作主 Page
+        # 当前架构下所有组件（DetailPageHandler、AttachmentManager 等）共享主 Page，
+        # 必须互斥访问以避免并发冲突
+        async with self._bm.page_operation(f"Worker-{self.agent_id} 处理 {document_no}"):
+
+            # 步骤 1：打开工单详情页
+            detail_frame = await self._open_detail_page(record, document_no, record_id, result)
+
+            # 步骤 2：打印审批历史表单
+            await self._print_approval(detail_frame, document_no, record_save_dir, record_id, result)
+
+            # 步骤 3：下载附件和发票
+            await self._download_attachments(detail_frame, document_no, record_save_dir, record_id, result)
+
+            # 步骤 4：导出申请单（业务招待申请单/出差申请单）及审批表
+            await self._export_applications(detail_frame, document_no, business_source, record_save_dir, record_id, result)
+
+            # 步骤 5：关闭详情页
+            try:
+                await self._detail_handler.close_detail()
+            except Exception as e:
+                log_error(f"Worker-{self.agent_id} 关闭详情页失败", e)
+
+        # 步骤 6：合并打印 PDF 与附件为单个 PDF
+        self._merge_record_files(record_id, record_save_dir, result)
+
+        # 步骤 7：更新整体状态
+        self._compute_overall_status(record_id, result)
 
         log_operation(
             f"Worker-{self.agent_id}",
