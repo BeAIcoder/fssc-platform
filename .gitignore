@@ -2,6 +2,7 @@
 .env
 .env.local
 .env.production
+.env.bak
 
 # 凭据文件
 *_credentials.*
@@ -42,16 +43,24 @@ build/
 .DS_Store
 Thumbs.db
 
+# 测试缓存
+.pytest_cache/
+
 # AI 工具元数据
 .arts/
 .claude/
 .trae/
 .workbuddy/
 .zcode/
+.codeartsdoer/
 .merkle-snapshot.json
 
-# 备份
+# 备份与编辑残留
 .backup/
+*.bak
+*.orig
+*.rej
 
-# Windows 保留文件名
-archive/temp_artifacts/nul
+# 临时产物
+archive/temp_artifacts/
+.worktrees/
