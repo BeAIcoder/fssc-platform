@@ -11,6 +11,18 @@ keep_going = false
 # 各 stage 按数组顺序执行（enabled=false 的会被跳过）
 # 说明：fssc 需浏览器+凭据，默认关闭；其余为离线三源合并校验链。
 [[stage]]
+name = "fssc"
+script = "main.py"
+enabled = false
+description = "FSSC 门户附件下载（需浏览器+凭据，默认关闭）"
+
+[[stage]]
+name = "bip-export"
+script = "bip_export_vouchers.py"
+enabled = true
+description = "BIP 凭证列表自动导出（浏览器登录 BIP 系统读取凭证数据）"
+
+[[stage]]
 name = "bip-match"
 script = "bip_match_v2.py"
 enabled = true
@@ -45,9 +57,3 @@ name = "verify"
 script = "verify_abc.py"
 enabled = true
 description = "一对一一致性校验"
-
-[[stage]]
-name = "fssc"
-script = "main.py"
-enabled = false
-description = "FSSC 门户附件下载（需浏览器+凭据，默认关闭）"
