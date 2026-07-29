@@ -64,3 +64,19 @@ Thumbs.db
 # 临时产物
 archive/temp_artifacts/
 .worktrees/
+
+# ── 业务数据文件（含真实付款台账/银行账号等敏感信息）──
+# 真实业务台账 Excel
+*.xlsx
+*.xls
+*.xlsm
+# 业务数据目录
+data/
+paymentAccount/
+# 无扩展名的测试台账（实为 xlsx）
+测试台账
+# 凭证匹配结果及备份（含真实收款方信息）
+archive/deprecated_bip_v1/
+# BIP 匹配结果 JSON（含真实业务数据）
+bip_voucher_match.json
+bip_voucher_match.json.*
