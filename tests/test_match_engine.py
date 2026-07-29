@@ -11,6 +11,7 @@ from datetime import datetime
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
+import config
 from match_engine import (
     WeightedMatchEngine, MatchResult, ScoreDetail, CandidateMatch,
     ACCOUNT_TO_BANK, BANK_TO_ACCOUNT,
@@ -302,6 +303,8 @@ class TestMatchOne:
 class TestCollectPdfs:
     """收集回单PDF测试"""
 
+    @pytest.mark.skipif(not config.RECEIPT_DIR.exists() or not any(config.RECEIPT_DIR.glob("*.pdf")),
+                        reason="BankReceipt 回单PDF目录缺失")
     def test_collect_all_pdfs(self):
         """应收集到至少3个账号的PDF"""
         engine = WeightedMatchEngine()
@@ -313,6 +316,8 @@ class TestCollectPdfs:
         assert "REDACTED_BANK_ACCOUNT" in pdfs
 
 
+@pytest.mark.skipif(not config.RECEIPT_DIR.exists() or not any(config.RECEIPT_DIR.glob("*.pdf")),
+                    reason="BankReceipt 回单PDF目录缺失")
 class TestBuildIndex:
     """建索引测试"""
 

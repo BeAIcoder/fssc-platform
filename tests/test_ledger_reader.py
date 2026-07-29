@@ -12,8 +12,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 from ledger_reader import LedgerReader, PaymentRecord, COLUMN_MAP, FIELD_CN
+from config import PAYMENT_ACCOUNT_DIR
+
+# 数据文件存在性检查（全流程清空后可能缺失）
+_TRAVEL_FILE = PAYMENT_ACCOUNT_DIR / "付款池台账_差旅费报销单_2026上半年.xlsx"
+_ENTERTAIN_FILE = PAYMENT_ACCOUNT_DIR / "付款池台账_招待费报销单_2026上半年.xlsx"
+_CONTRACT_FILES = list(PAYMENT_ACCOUNT_DIR.glob("付款台账_合同及付款单_*.xlsx"))
+_HAS_TRAVEL = _TRAVEL_FILE.exists()
+_HAS_ENTERTAIN = _ENTERTAIN_FILE.exists()
+_HAS_CONTRACT = len(_CONTRACT_FILES) > 0
+_HAS_ALL = _HAS_TRAVEL and _HAS_ENTERTAIN and _HAS_CONTRACT
+
+skip_no_data = pytest.mark.skipif(not _HAS_ALL, reason="台账数据文件缺失（需运行 FSSC 或手动放置）")
 
 
+@pytest.mark.skipif(not _HAS_ALL, reason="台账数据文件缺失（需运行 FSSC 或手动放置）")
 class TestLedgerReader:
     """台账读取器测试"""
 
