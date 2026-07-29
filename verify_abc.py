@@ -267,12 +267,20 @@ class ABCVerifier:
         records = self.load_ledger()
         print(f"   台账记录: {len(records)} 条")
 
-        merge_dir = self.output_dir / f"合并PDF_{date_str}"
+        # 优先查找 fix 阶段的输出目录 最终合并PDF_{date_str}
+        merge_dir = self.output_dir / f"最终合并PDF_{date_str}"
         if not merge_dir.exists():
-            dirs = sorted(self.output_dir.glob("合并PDF_*"), reverse=True)
-            if dirs:
-                merge_dir = dirs[0]
-                date_str = merge_dir.name.replace("合并PDF_", "")
+            # 回退: merge 阶段输出目录 合并PDF_{date_str}
+            merge_dir = self.output_dir / f"合并PDF_{date_str}"
+        if not merge_dir.exists():
+            # 回退: 查找最新的合并PDF目录（优先最终合并）
+            all_dirs = sorted(
+                list(self.output_dir.glob("最终合并PDF_*")) + list(self.output_dir.glob("合并PDF_*")),
+                reverse=True,
+            )
+            if all_dirs:
+                merge_dir = all_dirs[0]
+                date_str = merge_dir.name.replace("最终合并PDF_", "").replace("合并PDF_", "")
             else:
                 print("❌ 未找到合并PDF目录")
                 sys.exit(1)

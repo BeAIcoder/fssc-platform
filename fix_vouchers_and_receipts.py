@@ -299,20 +299,25 @@ class VoucherFixer:
         for i, r in enumerate(results, 1):
             row = i + 1
             ws.cell(row=row, column=1, value=i)
-            ws.cell(row=row, column=2, value=r["doc"])
-            ws.cell(row=row, column=3, value=r["proj"])
-            ws.cell(row=row, column=4, value=r["src"])
-            ws.cell(row=row, column=5, value=r["payee"])
-            ws.cell(row=row, column=6, value=r["amt"])
-            ws.cell(row=row, column=7, value=r["v_ok"])
-            ws.cell(row=row, column=8, value=r["bt"])
-            ws.cell(row=row, column=9, value=r["fn"])
-            ws.cell(row=row, column=10, value=r["pc"])
-            ws.cell(row=row, column=11, value=r["status"])
+            ws.cell(row=row, column=2, value=r.get("doc", ""))
+            ws.cell(row=row, column=3, value=r.get("proj", ""))
+            ws.cell(row=row, column=4, value=r.get("src", ""))
+            ws.cell(row=row, column=5, value=r.get("payee", ""))
+            ws.cell(row=row, column=6, value=r.get("amt", 0))
+            ws.cell(row=row, column=7, value=r.get("v_ok", ""))
+            ws.cell(row=row, column=8, value=r.get("bt", ""))
+            ws.cell(row=row, column=9, value=r.get("fn", ""))
+            ws.cell(row=row, column=10, value=r.get("pc", 0))
+            ws.cell(row=row, column=11, value=r.get("status", ""))
 
             for c in [7, 11]:
                 cell = ws.cell(row=row, column=c)
-                cell.fill = GREEN if "✅" in str(cell.value) else (RED if "❌" in str(cell.value) else None)
+                val = str(cell.value or "")
+                if "✅" in val:
+                    cell.fill = GREEN
+                elif "❌" in val:
+                    cell.fill = RED
+                # else: 不设置 fill（保持默认）
 
         widths = [5, 22, 16, 14, 26, 11, 8, 10, 55, 6, 8]
         for i, w in enumerate(widths, 1):
@@ -356,7 +361,7 @@ class VoucherFixer:
         rcp_idx = self.build_receipt_index()
         print(f"   {len(rcp_idx)} 条")
 
-        # 收集源文件
+        # 收集源文件 — 优先从 SOURCE_DIRS 查找，回退到 merge 输出的合并PDF_目录
         sources = {}
         for proj, d in self.source_dirs.items():
             if not d.exists():
@@ -364,6 +369,24 @@ class VoucherFixer:
             for f in d.glob("*_合并.pdf"):
                 doc_no = f.stem.replace("_合并", "")
                 sources[doc_no] = f
+
+        # 回退: 查找 merge 输出的 合并PDF_{YYYYMMDD}/ 目录
+        if not sources:
+            merge_dirs = sorted(self.output_dir.glob("合并PDF_*"), reverse=True)
+            for merge_dir in merge_dirs:
+                if not merge_dir.is_dir():
+                    continue
+                # merge 输出文件名格式: {doc_no}_{业务来源}_{收款人}_{金额}.pdf
+                # 用 doc_no 前缀匹配
+                for f in merge_dir.rglob("*.pdf"):
+                    name = f.name
+                    # 提取 doc_no (文件名第一段 _ 之前的部分)
+                    doc_no = name.split("_")[0] if "_" in name else name.replace(".pdf", "")
+                    if doc_no and doc_no not in sources:
+                        sources[doc_no] = f
+                if sources:
+                    print(f"  📂 从 merge 目录加载: {merge_dir.name}")
+                    break
 
         print(f"\n📂 源PDF: {len(sources)} 个")
 
