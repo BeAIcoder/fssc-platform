@@ -94,19 +94,38 @@ class ABCVerifier:
 
     @staticmethod
     def verify_page_order(doc: fitz.Document) -> tuple[bool, list[str]]:
-        """验证页面顺序是否为 凭证→回单→付款单→发票→附件→审批。"""
+        """验证页面顺序是否为 凭证→回单→付款单→发票/附件/审批。"""
         page_categories = []
+        page_texts = []
         for i in range(doc.page_count):
             text = doc[i].get_text()
+            page_texts.append(text)
             cat = ABCVerifier.classify_page(text)
             page_categories.append(cat)
 
-        priority = {"凭证": 1, "回单": 2, "付款单": 3, "发票": 4, "附件": 5, "审批流程": 6}
+        # 页面优先级：凭证 > 回单 > 付款单 > 补充材料(发票/附件/审批流程)
+        # 补充材料之间允许交替出现（BIP 合并 PDF 中发票/附件/审批常混排）
+        # 空白页不参与顺序检查
+        priority = {"凭证": 1, "回单": 2, "付款单": 3, "发票": 4, "附件": 4, "审批流程": 4, "空白页": 0}
+
+        # 将空白页（无文本）标记为"空白页"
+        checked_categories = []
+        for i, cat in enumerate(page_categories):
+            if cat == "附件" and not page_texts[i].strip():
+                checked_categories.append("空白页")
+            else:
+                checked_categories.append(cat)
+
+        # 如果没有凭证页，允许从回单或付款单开始
+        has_voucher = "凭证" in checked_categories
+        min_start = 1 if has_voucher else 2
 
         is_ordered = True
-        prev_priority = 0
-        for cat in page_categories:
-            p = priority.get(cat, 5)
+        prev_priority = min_start
+        for cat in checked_categories:
+            p = priority.get(cat, 4)
+            if p == 0:  # 空白页跳过
+                continue
             if p < prev_priority:
                 is_ordered = False
                 break
@@ -227,10 +246,10 @@ class ABCVerifier:
             ["✅全部通过", f'{sum(1 for r in results if r["overall"] == "✅全部通过")}/{total}'],
             ["", ""],
             ["分项检查", ""],
-            ["页面顺序正确", f'{sum(1 for r in results if r["page_order_ok"])}/{total} ({sum(1 for r in results if r["page_order_ok"])/total*100:.1f}%)'],
-            ["金额一致", f'{sum(1 for r in results if r["amount_match"])}/{total} ({sum(1 for r in results if r["amount_match"])/total*100:.1f}%)'],
-            ["收款人一致", f'{sum(1 for r in results if r["payee_match"])}/{total} ({sum(1 for r in results if r["payee_match"])/total*100:.1f}%)'],
-            ["单据编号一致", f'{sum(1 for r in results if r["doc_no_match"])}/{total} ({sum(1 for r in results if r["doc_no_match"])/total*100:.1f}%)'],
+            ["页面顺序正确", f'{sum(1 for r in results if r["page_order_ok"])}/{total} ({sum(1 for r in results if r["page_order_ok"])/total*100:.1f}%)' if total > 0 else '0/0'],
+            ["金额一致", f'{sum(1 for r in results if r["amount_match"])}/{total} ({sum(1 for r in results if r["amount_match"])/total*100:.1f}%)' if total > 0 else '0/0'],
+            ["收款人一致", f'{sum(1 for r in results if r["payee_match"])}/{total} ({sum(1 for r in results if r["payee_match"])/total*100:.1f}%)' if total > 0 else '0/0'],
+            ["单据编号一致", f'{sum(1 for r in results if r["doc_no_match"])}/{total} ({sum(1 for r in results if r["doc_no_match"])/total*100:.1f}%)' if total > 0 else '0/0'],
             ["", ""],
             ["页面分类统计", ""],
         ]
@@ -441,14 +460,15 @@ class ABCVerifier:
         print("\n" + "=" * 70)
         print("  一对一核实报告 — 运行摘要")
         print("=" * 70)
+        pct = lambda n: f"{n}/{total} ({n/total*100:.1f}%)" if total > 0 else f"0/0"
         print(f"  总记录数:       {total}")
-        print(f"  文件存在:       {file_exists}/{total} ({file_exists/total*100:.1f}%)")
-        print(f"  ✅全部通过:     {all_pass}/{total} ({all_pass/total*100:.1f}%)")
+        print(f"  文件存在:       {pct(file_exists)}")
+        print(f"  ✅全部通过:     {pct(all_pass)}")
         print(f"  ────────────────────────")
-        print(f"  页面顺序正确:   {order_ok_cnt}/{total} ({order_ok_cnt/total*100:.1f}%)")
-        print(f"  金额一致:       {amount_ok}/{total} ({amount_ok/total*100:.1f}%)")
-        print(f"  收款人一致:     {payee_ok}/{total} ({payee_ok/total*100:.1f}%)")
-        print(f"  单据编号一致:   {doc_no_ok}/{total} ({doc_no_ok/total*100:.1f}%)")
+        print(f"  页面顺序正确:   {pct(order_ok_cnt)}")
+        print(f"  金额一致:       {pct(amount_ok)}")
+        print(f"  收款人一致:     {pct(payee_ok)}")
+        print(f"  单据编号一致:   {pct(doc_no_ok)}")
         print(f"  ────────────────────────")
         print(f"  核对台账:       {excel_path.name}")
         print(f"  耗时:           {elapsed:.1f}秒")

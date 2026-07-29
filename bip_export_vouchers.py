@@ -92,9 +92,36 @@ class BIPVoucherExporter(BIPPrinter):
             await self._setup_rangeperiod_interceptor(period_start, period_end)
 
             # 6. 逐个账簿导出
-            for book_full, book_short in BOOKS:
+            for idx, (book_full, book_short) in enumerate(BOOKS):
                 _log(f"\n{'─' * 50}")
                 _log(f"开始导出账簿: {book_short} ({book_full})")
+
+                # 非首次切换时，先关闭可能残留的弹窗（ESC + 关闭按钮）
+                if idx > 0:
+                    _log("关闭可能残留的弹窗...")
+                    try:
+                        await frame.evaluate("""() => {
+                            // 按 ESC 关闭弹窗
+                            document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', keyCode: 27, bubbles: true}));
+                            // 点击所有可见的"关闭"按钮
+                            document.querySelectorAll('[class*="close"], [class*="Close"], button:has-text("关闭"), button:has-text("取消")').forEach(el => {
+                                if (el.offsetWidth > 0) el.click();
+                            });
+                            // 移除可能残留的 modal
+                            document.querySelectorAll('.wui-modal-open, .mdf-modal, .wui-modal, [class*="modal-open"]').forEach(el => {
+                                el.remove();
+                            });
+                        }""")
+                        await asyncio.sleep(2)
+                    except Exception:
+                        pass
+
+                # 重新获取 frame
+                frame, page = await self.get_voucher_frame()
+                if not frame:
+                    _log("frame 丢失，跳过", "WARN")
+                    results[book_full] = []
+                    continue
 
                 # 切换账簿
                 success = await self.select_account_book(frame, book_full, book_short)
@@ -127,23 +154,32 @@ class BIPVoucherExporter(BIPPrinter):
                 except Exception:
                     pass
 
-                # 点击搜索按钮触发查询（不仅仅是按 Enter）
+                # 点击搜索按钮触发查询
                 try:
                     search_btn = frame.locator('button:has-text("搜索"), button:has-text("查询")').first
                     if await search_btn.is_visible(timeout=2000):
                         await search_btn.click()
                         _log("点击搜索按钮")
                     else:
-                        # 回退: 在输入框上按 Enter
                         await billcode_input.press("Enter")
                         _log("触发搜索 (Enter)")
-                    # 等待表格渲染
-                    await asyncio.sleep(5)
+                    # 等待表格渲染（增加到8秒 + 轮询）
+                    await asyncio.sleep(3)
+                    for _ in range(10):
+                        row_count = await frame.evaluate("""() => {
+                            const rows = document.querySelectorAll('.fixedDataTableRowLayout_rowWrapper, tbody tr');
+                            return rows.length;
+                        }""")
+                        if row_count > 0:
+                            _log(f"表格已渲染 ({row_count} 行)")
+                            break
+                        await asyncio.sleep(1)
+                    await asyncio.sleep(2)
                 except Exception:
                     try:
                         await billcode_input.press("Enter")
                         _log("触发搜索 (Enter fallback)")
-                        await asyncio.sleep(5)
+                        await asyncio.sleep(8)
                     except Exception:
                         _log("搜索触发失败", "WARN")
 
@@ -210,99 +246,92 @@ class BIPVoucherExporter(BIPPrinter):
             _log(f"注册拦截器失败: {e}", "WARN")
 
     async def _read_table_data(self, frame) -> list[dict]:
-        """用 JavaScript 读取 BIP 表格数据。
+        """用 JavaScript 读取 BIP 表格数据（支持虚拟滚动）。
 
-        BIP 使用 wui/fixedDataTable 虚拟滚动渲染，需要特殊处理。
+        BIP 使用 FixedDataTable 虚拟滚动，只渲染可见行。
+        策略：循环滚动表格容器，每段收集行数据，去重合并。
         提取列: 期间、凭证号、凭证日期、借方金额、贷方金额、分录摘要、凭证摘要
         """
         try:
-            data = await frame.evaluate("""() => {
-                const rows = [];
+            # 先收集所有行数据（通过滚动）
+            all_rows = await frame.evaluate("""async () => {
+                const collected = new Map(); // 用文本指纹去重
+                const scrollContainer = document.querySelector(
+                    '.public_scrollHandler, .scrollHandler, [class*="scrollHandler"], ' +
+                    '[class*="scrollable"], [class*="scroll-container"], ' +
+                    '.fixedDataTableLayout_rowsContainer, .public_fixedDataTable_scrollHandler'
+                ) || document.querySelector('[class*="fixedDataTable"]');
 
-                // 策略1: wui/fixedDataTable 行 (BIP 主要渲染方式)
-                const fixedRows = document.querySelectorAll(
-                    '.fixedDataTableRowLayout_rowWrapper, ' +
-                    'div[class*="fixedDataTableRowLayout"], ' +
-                    'div[class*="RowLayout_row"]'
-                );
-                if (fixedRows.length > 0) {
+                if (!scrollContainer) {
+                    // 回退: 直接读当前可见行
+                    const rows = [];
+                    const fixedRows = document.querySelectorAll(
+                        '.fixedDataTableRowLayout_rowWrapper, tbody tr, [class*="RowLayout_row"]'
+                    );
                     fixedRows.forEach(tr => {
                         const cells = tr.querySelectorAll(
-                            '.public_fixedDataTableCell_wrap1, ' +
-                            'div[class*="Cell_wrap"], ' +
-                            'div[class*="cell-wrap"], ' +
-                            'td'
+                            '.public_fixedDataTableCell_wrap1, div[class*="Cell_wrap"], td'
                         );
                         if (cells.length < 3) return;
                         const texts = [];
-                        cells.forEach(c => {
-                            texts.push((c.innerText || '').trim());
-                        });
-                        if (texts.every(t => !t)) return;
-                        rows.push(texts);
+                        cells.forEach(c => texts.push((c.innerText || '').trim()));
+                        if (!texts.every(t => !t)) rows.push(texts);
                     });
+                    return rows;
                 }
 
-                // 策略2: 标准 table tbody tr
-                if (rows.length === 0) {
-                    const trs = document.querySelectorAll('tbody tr');
-                    trs.forEach(tr => {
-                        const cells = tr.querySelectorAll('td');
-                        if (cells.length < 3) return;
-                        const texts = [];
-                        cells.forEach(c => {
-                            texts.push((c.innerText || '').trim());
-                        });
-                        if (texts.every(t => !t)) return;
-                        rows.push(texts);
-                    });
-                }
-
-                // 策略3: grid 渲染
-                if (rows.length === 0) {
-                    const gridRows = document.querySelectorAll(
-                        '[class*="gridRow"], [class*="data-row"], [role="row"]'
+                // 滚动读取
+                const maxScrolls = 50;
+                for (let i = 0; i < maxScrolls; i++) {
+                    const fixedRows = scrollContainer.querySelectorAll(
+                        '.fixedDataTableRowLayout_rowWrapper, tbody tr, [class*="RowLayout_row"]'
                     );
-                    gridRows.forEach(tr => {
+                    fixedRows.forEach(tr => {
                         const cells = tr.querySelectorAll(
-                            'td, [role="gridcell"], [class*="cell"]'
+                            '.public_fixedDataTableCell_wrap1, div[class*="Cell_wrap"], td'
                         );
                         if (cells.length < 3) return;
                         const texts = [];
-                        cells.forEach(c => {
-                            texts.push((c.innerText || '').trim());
-                        });
+                        cells.forEach(c => texts.push((c.innerText || '').trim()));
                         if (texts.every(t => !t)) return;
-                        rows.push(texts);
+                        // 用前3个单元格文本做指纹去重
+                        const fp = texts.slice(0, 3).join('|');
+                        if (!collected.has(fp)) {
+                            collected.set(fp, texts);
+                        }
                     });
+
+                    // 滚动
+                    const oldTop = scrollContainer.scrollTop;
+                    scrollContainer.scrollTop += 500;
+                    await new Promise(r => setTimeout(r, 300));
+                    if (scrollContainer.scrollTop === oldTop) break; // 到底了
                 }
 
-                return rows;
+                return Array.from(collected.values());
             }""")
 
-            if not data:
+            if not all_rows:
                 _log("JS 未读取到表格行数据", "WARN")
                 return []
 
-            _log(f"JS 读取到 {len(data)} 行原始数据")
+            _log(f"JS 读取到 {len(all_rows)} 行原始数据")
 
             # 表头行（通常是第一行或前几行中包含"凭证号"的行）
-            # BIP 表格列顺序可能变化，需要动态映射
-            # 尝试找到表头行
             header_idx = -1
-            for i, row in enumerate(data[:5]):
+            for i, row in enumerate(all_rows[:5]):
                 row_text = " ".join(row)
                 if "凭证号" in row_text or "期间" in row_text:
                     header_idx = i
                     break
 
             if header_idx >= 0:
-                headers = data[header_idx]
-                data_rows = data[header_idx + 1:]
+                headers = all_rows[header_idx]
+                data_rows = all_rows[header_idx + 1:]
             else:
                 # 如果没找到表头，使用固定列顺序
                 _log("未找到表头行，使用固定列顺序", "WARN")
-                return self._parse_fixed_columns(data)
+                return self._parse_fixed_columns(all_rows)
 
             # 列索引映射 — 使用宽松匹配（BIP 表头可能合并多列文字）
             col_map = {}
@@ -310,25 +339,25 @@ class BIPVoucherExporter(BIPPrinter):
                 h_clean = h.strip()
                 if not h_clean:
                     continue
-                # 期间（排除"会计期间"这种可能的长匹配问题）
+                # 期间
                 if "期间" in h_clean and "期间" not in col_map:
                     col_map["期间"] = i
-                # 凭证号（排除"凭证号"被"凭证号查询"等长文本吞掉）
+                # 凭证号
                 elif "凭证号" in h_clean and "凭证号" not in col_map:
                     col_map["凭证号"] = i
-                # 凭证日期
-                elif "日期" in h_clean and "凭证日期" not in col_map:
+                # 凭证日期（BIP 可能叫"制单日期"）
+                elif ("日期" in h_clean or "制单" in h_clean) and "凭证日期" not in col_map:
                     col_map["凭证日期"] = i
-                # 借方金额
-                elif "借方" in h_clean and "借方金额" not in col_map:
+                # 借方金额（BIP 可能叫"借方原币"）
+                elif ("借方" in h_clean) and "借方金额" not in col_map:
                     col_map["借方金额"] = i
-                # 贷方金额
-                elif "贷方" in h_clean and "贷方金额" not in col_map:
+                # 贷方金额（BIP 可能叫"贷方原币"）
+                elif ("贷方" in h_clean) and "贷方金额" not in col_map:
                     col_map["贷方金额"] = i
                 # 分录摘要
                 elif "分录摘要" in h_clean and "分录摘要" not in col_map:
                     col_map["分录摘要"] = i
-                # 凭证摘要（可能叫"摘要"）
+                # 凭证摘要（可能叫"摘要"，排除已匹配的分录摘要）
                 elif "摘要" in h_clean and "分录摘要" not in h_clean and "凭证摘要" not in col_map:
                     col_map["凭证摘要"] = i
                     col_map["贷方金额"] = i
