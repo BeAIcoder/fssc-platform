@@ -11,6 +11,7 @@
 输出: output/最终合并PDF_{YYYYMMDD}/{项目}_{业务来源}_{收款人}_{金额}元_{单据编号}.pdf
 """
 
+import hashlib
 import json
 import re
 import shutil
@@ -211,14 +212,22 @@ class VoucherFixer:
         bank_type: str,
         ledger_amount: float,
     ) -> bool:
-        """合并：凭证(选) + 源PDF(去重回单) → 输出PDF。"""
+        """合并：凭证(选) + 源PDF(去重回单 + 全局页面去重) → 输出PDF。"""
         try:
             out = fitz.open()
+            seen_hashes = set()  # 全局页面文本指纹去重
 
-            # 1. 凭证页（如果提供）
+            # 1. 凭证页（如果提供）— 去重
             if voucher_pdf and voucher_pdf.exists():
                 src = fitz.open(str(voucher_pdf))
-                out.insert_pdf(src)
+                for pi in range(src.page_count):
+                    text = src[pi].get_text().strip()
+                    fp = hashlib.sha256(text[:500].encode()).hexdigest() if text else ""
+                    if fp and fp in seen_hashes:
+                        continue  # 跳过重复凭证页
+                    if fp:
+                        seen_hashes.add(fp)
+                    out.insert_pdf(src, from_page=pi, to_page=pi)
                 src.close()
 
             # 2. 源PDF（去重回单）
@@ -232,10 +241,8 @@ class VoucherFixer:
                     text = src[idx].get_text()
                     is_receipt = bool(re.search(r'回单|付款回单|收付款业务回单', text))
                     if is_receipt:
-                        # 提取页面金额
                         amounts = re.findall(r'(?:金额|付款金额|交易金额).*?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)', text)
                         page_amounts = [float(a.replace(",", "")) for a in amounts]
-                        # 检查是否有金额与台账金额匹配（容差1%）
                         matched = any(abs(a - ledger_amount) <= ledger_amount * 0.01
                                       for a in page_amounts if a > 0)
                         if matched or not amounts:
@@ -244,8 +251,14 @@ class VoucherFixer:
                         filtered_keep.append(idx)
                 keep_pages = filtered_keep
 
-            # 插入保留的页面
+            # 插入保留的页面 — 全局去重
             for idx in keep_pages:
+                text = src[idx].get_text().strip()
+                fp = hashlib.sha256(text[:500].encode()).hexdigest() if text else ""
+                if fp and fp in seen_hashes:
+                    continue  # 跳过与已插入页面重复的页
+                if fp:
+                    seen_hashes.add(fp)
                 out.insert_pdf(src, from_page=idx, to_page=idx)
             src.close()
 
