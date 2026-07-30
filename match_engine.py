@@ -55,24 +55,23 @@ CCB_RECEIPT_FILES = [
     RECEIPT_DIR / "云南0956建行6.15-6.30回单.pdf",
 ]
 
-# ── 银行账号到收款银行标识映射 ──
-ACCOUNT_TO_BANK = {
-    "REDACTED_BANK_ACCOUNT": "平安银行(5600)",
-    "REDACTED_BANK_ACCOUNT": "平安银行(8158)",
-    "REDACTED_BANK_ACCOUNT": "建设银行(0354)",
-    "REDACTED_BANK_ACCOUNT": "建设银行(0956)",
-    "REDACTED_BANK_ACCOUNT": "建设银行(0956)",  # 备选格式
-    "REDACTED_BANK_ACCOUNT": "中国银行",
-}
+# ── 银行账号到收款银行标识映射（从 bank_accounts.json 加载，避免硬编码真实账号）──
+import json as _json
 
-# 银行标识到账号前缀映射（用于PDF文件夹名匹配）
-BANK_TO_ACCOUNT = {
-    "BOC": "REDACTED_BANK_ACCOUNT",
-    "PingAn5600": "REDACTED_BANK_ACCOUNT",
-    "PingAn8158": "REDACTED_BANK_ACCOUNT",
-    "CCB0354": "REDACTED_BANK_ACCOUNT",
-    "CCB0956": "REDACTED_BANK_ACCOUNT",
-}
+def _load_bank_accounts():
+    """从 bank_accounts.json 加载银行账号映射，文件不存在则返回空映射。"""
+    _cfg_path = Path(__file__).resolve().parent / "bank_accounts.json"
+    if _cfg_path.exists():
+        try:
+            with open(_cfg_path, "r", encoding="utf-8") as f:
+                return _json.load(f)
+        except Exception:
+            pass
+    return {}
+
+_bank_cfg = _load_bank_accounts()
+ACCOUNT_TO_BANK = _bank_cfg.get("account_to_bank", {})
+BANK_TO_ACCOUNT = _bank_cfg.get("bank_to_account", {})
 
 # ───────────────────────────── 数据模型 ─────────────────────────────
 
@@ -209,7 +208,7 @@ class WeightedMatchEngine:
             for d in TMP_EXTRACT_DIR.iterdir():
                 if not d.is_dir():
                     continue
-                # 目录名格式: REDACTED_BANK_ACCOUNT_xxx 或类似
+                # 目录名格式: 账号_xxx 或类似
                 parts = d.name.split("_")
                 account = parts[0] if parts else d.name
                 for f in d.iterdir():
@@ -219,7 +218,7 @@ class WeightedMatchEngine:
         # 中行回单
         for f in BOC_RECEIPT_FILES:
             if f.exists():
-                pdfs.setdefault("REDACTED_BANK_ACCOUNT", []).append(str(f))
+                pdfs.setdefault(BANK_TO_ACCOUNT.get("BOC", ""), []).append(str(f))
 
         # 建行回单
         for f in CCB_RECEIPT_FILES:
@@ -227,9 +226,9 @@ class WeightedMatchEngine:
                 # 从文件名提取账号
                 basename = f.name
                 if "0354" in basename:
-                    pdfs.setdefault("REDACTED_BANK_ACCOUNT", []).append(str(f))
+                    pdfs.setdefault(BANK_TO_ACCOUNT.get("CCB0354", ""), []).append(str(f))
                 elif "0956" in basename:
-                    pdfs.setdefault("REDACTED_BANK_ACCOUNT", []).append(str(f))
+                    pdfs.setdefault(BANK_TO_ACCOUNT.get("CCB0956", ""), []).append(str(f))
 
         return pdfs
 
@@ -454,7 +453,7 @@ class WeightedMatchEngine:
         P3: 计算回单所属PDF文件的日期与台账付款日期的接近度，返回额外加分。
 
         PDF文件名格式: YYYYMMDD_HHMM_xxx_<账号>.pdf
-        如: 20260306_2101_001_REDACTED_BANK_ACCOUNT.pdf
+        如: 20260306_2101_001_账号.pdf
 
         加分策略: ≤7天→+3, ≤15天→+2, ≤30天→+1, >30天→0
         跨月重叠的PDF通常差30-60天，日期更接近的+3分自动胜出。

@@ -38,7 +38,7 @@ def _make_mock_locator(**overrides):
 def mock_page():
     """创建模拟的 Playwright Page 对象。"""
     page = AsyncMock()
-    page.url = "http://portal.REDACTED_DOMAIN.com/portal/index.jsp"
+    page.url = "http://portal.example.com/portal/index.jsp"
     page.title = AsyncMock(return_value="门户首页")
 
     mock_locator = _make_mock_locator()
@@ -120,7 +120,7 @@ class TestNavigatorGoToFinancialPlatform:
     @pytest.mark.asyncio
     async def test_go_to_financial_platform_token_success(self, navigator, mock_page):
         """验证通过 token 成功进入财务共享平台。"""
-        mock_page.url = "http://fssc.REDACTED_DOMAIN.com/somepage"
+        mock_page.url = "http://fssc.example.com/somepage"
 
         # 模拟 token 请求成功
         mock_response = AsyncMock()
@@ -141,7 +141,7 @@ class TestNavigatorGoToFinancialPlatform:
     @pytest.mark.asyncio
     async def test_go_to_financial_platform_token_failure(self, navigator, mock_page):
         """验证 token 获取失败时返回 False。"""
-        mock_page.url = "http://portal.REDACTED_DOMAIN.com/portal/index.jsp"
+        mock_page.url = "http://portal.example.com/portal/index.jsp"
 
         mock_response = AsyncMock()
         mock_response.json = AsyncMock(
@@ -155,7 +155,7 @@ class TestNavigatorGoToFinancialPlatform:
     @pytest.mark.asyncio
     async def test_go_to_financial_platform_empty_token(self, navigator, mock_page):
         """验证 token 为空时返回 False。"""
-        mock_page.url = "http://portal.REDACTED_DOMAIN.com/portal/index.jsp"
+        mock_page.url = "http://portal.example.com/portal/index.jsp"
 
         mock_response = AsyncMock()
         mock_response.json = AsyncMock(

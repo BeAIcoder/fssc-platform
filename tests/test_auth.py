@@ -42,7 +42,7 @@ def _make_mock_locator(**overrides):
 def mock_page():
     """创建模拟的 Playwright Page 对象。"""
     page = AsyncMock()
-    page.url = "http://portal.REDACTED_DOMAIN.com:8080/signup/login"
+    page.url = "http://portal.example.com:8080/signup/login"
     page.title = AsyncMock(return_value="登录页面")
 
     mock_locator = _make_mock_locator()
@@ -97,7 +97,7 @@ class TestAuthLogin:
     async def test_login_sso_already_logged_in(self, auth, mock_page):
         """验证 SSO 已登录时直接返回 True。"""
         # 模拟页面 URL 不含 login，表示已登录
-        mock_page.url = "http://portal.REDACTED_DOMAIN.com/portal/index.jsp"
+        mock_page.url = "http://portal.example.com/portal/index.jsp"
 
         result = await auth.login()
 
@@ -109,7 +109,7 @@ class TestAuthLogin:
     async def test_login_fills_credentials_and_clicks(self, auth, mock_page):
         """验证登录流程填写用户名密码并点击登录按钮。"""
         # 模拟页面 URL 含 login
-        mock_page.url = "http://portal.REDACTED_DOMAIN.com:8080/signup/login"
+        mock_page.url = "http://portal.example.com:8080/signup/login"
 
         # 模拟 wait_for_element 找到登录表单
         with patch("auth.wait_for_element", new_callable=AsyncMock) as mock_wait, \
@@ -143,7 +143,7 @@ class TestAuthLogin:
     @pytest.mark.asyncio
     async def test_login_retries_on_captcha_error(self, auth, mock_page):
         """验证验证码错误时重试。"""
-        mock_page.url = "http://portal.REDACTED_DOMAIN.com:8080/signup/login"
+        mock_page.url = "http://portal.example.com:8080/signup/login"
 
         with patch("auth.wait_for_element", new_callable=AsyncMock) as mock_wait, \
              patch("auth.safe_click", new_callable=AsyncMock) as mock_safe_click:
@@ -178,7 +178,7 @@ class TestAuthLogin:
     @pytest.mark.asyncio
     async def test_login_returns_false_when_form_not_found(self, auth, mock_page):
         """验证找不到登录表单时返回 False。"""
-        mock_page.url = "http://portal.REDACTED_DOMAIN.com:8080/signup/login"
+        mock_page.url = "http://portal.example.com:8080/signup/login"
 
         with patch("auth.wait_for_element", new_callable=AsyncMock) as mock_wait:
             mock_wait.return_value = False  # 未找到登录表单
@@ -204,7 +204,7 @@ class TestAuthIsLoggedIn:
     async def test_is_logged_in_detects_indicators(self, auth, mock_page):
         """验证 is_logged_in 检测登录标识。"""
         # URL 不含 login，且元素可见
-        mock_page.url = "http://portal.REDACTED_DOMAIN.com/portal/index.jsp"
+        mock_page.url = "http://portal.example.com/portal/index.jsp"
 
         # 模拟第一个 indicator 可见
         mock_page.locator().is_visible = AsyncMock(return_value=True)
@@ -215,7 +215,7 @@ class TestAuthIsLoggedIn:
     @pytest.mark.asyncio
     async def test_is_logged_in_returns_false_on_login_page(self, auth, mock_page):
         """验证在登录页时 is_logged_in 返回 False。"""
-        mock_page.url = "http://portal.REDACTED_DOMAIN.com:8080/signup/login"
+        mock_page.url = "http://portal.example.com:8080/signup/login"
 
         result = await auth.is_logged_in()
         assert result is False
@@ -223,7 +223,7 @@ class TestAuthIsLoggedIn:
     @pytest.mark.asyncio
     async def test_is_logged_in_returns_false_no_indicators(self, auth, mock_page):
         """验证无登录标识时 is_logged_in 返回 False。"""
-        mock_page.url = "http://portal.REDACTED_DOMAIN.com/portal/somepage"
+        mock_page.url = "http://portal.example.com/portal/somepage"
         mock_page.locator().is_visible = AsyncMock(return_value=False)
 
         result = await auth.is_logged_in()

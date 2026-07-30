@@ -34,7 +34,7 @@ from playwright.async_api import async_playwright, Page, Frame, Browser, Browser
 import config
 from secrets_manager import decrypt_env
 
-BIP_URL = os.getenv("BIP_URL", "https://REDACTED_DOMAIN:18021/#/")
+BIP_URL = os.getenv("BIP_URL", "")  # 必须在 .env 中配置
 BIP_USERNAME = decrypt_env("BIP_USERNAME", "")
 BIP_PASSWORD = decrypt_env("BIP_PASSWORD", "")
 # 凭据校验延迟到 setup() 中执行（_validate_bip_credentials）

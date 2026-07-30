@@ -31,7 +31,7 @@ for _mod in ("browser_manager", "config", "logger", "selectors"):
     sys.modules[_mod] = MagicMock()
 
 # 提供真实标量值，避免拼接出 MagicMock 对象
-sys.modules["config"].FSSC_BASE_URL = "http://fssc.REDACTED_DOMAIN.com"
+sys.modules["config"].FSSC_BASE_URL = "http://fssc.example.com"
 # 提供真实 SELECTORS 字典，结构与 selectors.py 一致
 sys.modules["selectors"].SELECTORS = {
     "COMMON": {"iframe": ["iframe"], "body": ["body"]},
@@ -104,12 +104,12 @@ class TestFindDetailFrame:
 
         # 列表页 iframe：URL 含 fin_index，内容含单据编号（表格数据）
         list_frame = _make_mock_frame(
-            "http://fssc.REDACTED_DOMAIN.com/ce/payment/fin_index",
+            "http://fssc.example.com/ce/payment/fin_index",
             f"<html>...{document_no}...</html>",
         )
         # 详情页 iframe：URL 含 view，内容含单据编号
         detail_frame = _make_mock_frame(
-            "http://fssc.REDACTED_DOMAIN.com/te/travel/view/16019",
+            "http://fssc.example.com/te/travel/view/16019",
             f"<html>...{document_no}...</html>",
         )
 
@@ -135,7 +135,7 @@ class TestFindDetailFrame:
         document_no = "90000TE0226052000001"
 
         list_frame = _make_mock_frame(
-            "http://fssc.REDACTED_DOMAIN.com/ce/payment/fin_index",
+            "http://fssc.example.com/ce/payment/fin_index",
             f"<html>...{document_no}...</html>",
         )
 
@@ -155,7 +155,7 @@ class TestFindDetailFrame:
         document_no = "90000TE0226052000001"
 
         detail_frame = _make_mock_frame(
-            "http://fssc.REDACTED_DOMAIN.com/te/travel/view/16019",
+            "http://fssc.example.com/te/travel/view/16019",
             f"<html>...{document_no}...</html>",
         )
 
@@ -175,7 +175,7 @@ class TestFindDetailFrame:
         """详情页延迟加载时应重试直到找到。"""
         document_no = "90000TE0226052000001"
         detail_frame = _make_mock_frame(
-            "http://fssc.REDACTED_DOMAIN.com/te/travel/view/16019",
+            "http://fssc.example.com/te/travel/view/16019",
             f"<html>...{document_no}...</html>",
         )
 
@@ -216,7 +216,7 @@ class TestFindDetailFrame:
 
         # 第二个 iframe: 正常的详情页
         detail_frame = _make_mock_frame(
-            "http://fssc.REDACTED_DOMAIN.com/te/travel/view/16019",
+            "http://fssc.example.com/te/travel/view/16019",
             f"<html>...{document_no}...</html>",
         )
 

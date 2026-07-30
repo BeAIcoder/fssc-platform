@@ -1,7 +1,7 @@
 """导航模块 - 财务共享平台的菜单导航与页面跳转。
 
 页面结构说明：
-- 门户登录后，财务共享平台地址为 http://fssc.REDACTED_DOMAIN.com
+- 门户登录后，财务共享平台地址为 财务共享平台地址
 - 左侧边栏菜单：资金管理 → 付款池资金 / 付款池会计 / 待付池
 - 主内容区域在 Iframe 中加载
 """
@@ -31,7 +31,7 @@ class Navigator:
         self._auth = AuthManager(browser_manager)
 
     async def go_to_financial_platform(self) -> bool:
-        """导航到财务共享平台 (http://fssc.REDACTED_DOMAIN.com) 并完成登录。
+        """导航到财务共享平台 (财务共享平台地址) 并完成登录。
 
         通过门户首页的 SSO 接口获取 token，然后跳转财务共享平台，
         避免直接访问 FSSC 登录页导致凭据不通用的问题。
@@ -44,7 +44,7 @@ class Navigator:
             page = await self._bm.get_page()
 
             # 确保当前在门户首页（已登录状态）
-            if "portal.REDACTED_DOMAIN.com" not in page.url:
+            if "门户域名" not in page.url:
                 await page.goto(f"{PORTAL_URL}/portal/index.jsp", wait_until="domcontentloaded")
                 await asyncio.sleep(1)
 
@@ -52,7 +52,7 @@ class Navigator:
             token_url = f"{PORTAL_URL}/portal/home/cwToken.htm"
             response = await page.request.post(
                 token_url,
-                form={"ip": "fssc.REDACTED_DOMAIN.com"},
+                form={"ip": "财务平台域名"},
             )
             token_data = await response.json()
             log_operation("获取FSSC token", str(token_data))

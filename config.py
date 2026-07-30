@@ -28,8 +28,8 @@ BASE_DIR = _EXE_DIR
 DATA_DIR = _DATA_DIR
 
 # --- 门户与 FSSC 地址 ---
-PORTAL_URL = os.getenv("PORTAL_URL", "http://portal.REDACTED_DOMAIN.com")
-FSSC_BASE_URL = os.getenv("FSSC_BASE_URL", "http://fssc.REDACTED_DOMAIN.com")
+PORTAL_URL = os.getenv("PORTAL_URL", "")  # 必须在 .env 中配置
+FSSC_BASE_URL = os.getenv("FSSC_BASE_URL", "")  # 必须在 .env 中配置
 FSSC_URL = FSSC_BASE_URL  # 兼容旧代码
 FSSC_LOGIN_URL = f"{FSSC_BASE_URL}/login"
 

@@ -1,0 +1,9 @@
+{
+  "account_to_bank": {
+    "YOUR_BANK_ACCOUNT_1": "银行名称(标识)",
+    "YOUR_BANK_ACCOUNT_2": "银行名称(标识)"
+  },
+  "bank_to_account": {
+    "BANK_CODE": "YOUR_BANK_ACCOUNT"
+  }
+}

@@ -8,7 +8,7 @@
   实际业务中只需其中一笔（金额匹配的），多余的需要剔除。
 
 支持银行：
-  - 平安银行 (REDACTED_BANK_ACCOUNT / REDACTED_BANK_ACCOUNT)
+  - 平安银行 (平安银行账号（见配置）)
   - 中国建设银行 (0354 / 0956)
   - 中国银行 (5971)
 
@@ -564,7 +564,12 @@ class ReceiptCutter:
                 result['remark'] = f"税款: {m.group(1).strip()}"
 
         # ── 示例账号识别 ──
-        yt_accounts = ['REDACTED_BANK_ACCOUNT', 'REDACTED_BANK_ACCOUNT']
+        # 从 match_engine 的配置加载银行账号，避免硬编码真实账号
+        try:
+            from match_engine import BANK_TO_ACCOUNT
+            yt_accounts = [v for v in (BANK_TO_ACCOUNT.get('CCB0354'), BANK_TO_ACCOUNT.get('CCB0956')) if v]
+        except ImportError:
+            yt_accounts = []
         yt_account_found = None
         for acc in yt_accounts:
             if acc in text:

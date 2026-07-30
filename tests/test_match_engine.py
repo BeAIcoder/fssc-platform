@@ -43,9 +43,9 @@ def make_record(**overrides) -> PaymentRecord:
         "accounting_voucher_no": "",
         "payment_method": "银企直连",
         "outgoing_account_name": "示例商业管理有限公司",
-        "outgoing_bank_account": "REDACTED_BANK_ACCOUNT",
+        "outgoing_bank_account": "6217000000000001",
         "incoming_account_name": "张三",
-        "incoming_bank_account": "900000000000000003",
+        "incoming_bank_account": "6222000000000001",
         "incoming_bank_branch": "",
         "handler": "",
         "document_maker": "",
@@ -177,18 +177,18 @@ class TestScoreAccount:
 
     def test_exact_match(self):
         engine = WeightedMatchEngine()
-        score = engine._score_account("900000000000000003", "900000000000000003")
+        score = engine._score_account("6222000000000001", "6222000000000001")
         assert score == 10.0
 
     def test_last_four_match(self):
         """后4位匹配"""
         engine = WeightedMatchEngine()
-        score = engine._score_account("900000000000000003", "xxxx1729")
+        score = engine._score_account("6222000000000001", "xxxx1729")
         assert score == 6.0, f"后4位匹配应为6分，实际{score}"
 
     def test_no_match(self):
         engine = WeightedMatchEngine()
-        score = engine._score_account("900000000000000003", "0000000000000000000")
+        score = engine._score_account("6222000000000001", "0000000000000000000")
         assert score == 0.0
 
 
@@ -197,12 +197,12 @@ class TestScoreBank:
 
     def test_same_bank(self):
         engine = WeightedMatchEngine()
-        score = engine._score_bank("REDACTED_BANK_ACCOUNT", "REDACTED_BANK_ACCOUNT")
+        score = engine._score_bank("6217000000000001", "6217000000000001")
         assert score == 10.0
 
     def test_different_bank(self):
         engine = WeightedMatchEngine()
-        score = engine._score_bank("REDACTED_BANK_ACCOUNT", "REDACTED_BANK_ACCOUNT")
+        score = engine._score_bank("6217000000000001", "6217000000000002")
         assert score == 0.0
 
 
@@ -246,7 +246,7 @@ class TestMatchOne:
         test_slice = make_slice(amount=1000.0, payee="张三", date="2026-01-05")
 
         engine.amount_index = {
-            "REDACTED_BANK_ACCOUNT": {
+            "6217000000000001": {
                 "1000.00": [("test.pdf", test_slice)],
             }
         }
@@ -264,7 +264,7 @@ class TestMatchOne:
         test_slice = make_slice(amount=1000.0, payee="张三", date="2026-01-05")
 
         engine.amount_index = {
-            "REDACTED_BANK_ACCOUNT": {
+            "6217000000000001": {
                 "1000.00": [("test.pdf", test_slice)],
             }
         }
@@ -279,7 +279,7 @@ class TestMatchOne:
 
         record = make_record(amount=9999.0)
         engine.amount_index = {
-            "REDACTED_BANK_ACCOUNT": {
+            "6217000000000001": {
                 "1000.00": [],
             }
         }
@@ -311,9 +311,9 @@ class TestCollectPdfs:
         pdfs = engine.collect_all_pdfs()
         assert len(pdfs) >= 3, f"至少应有3个账号，实际{len(pdfs)}"
         # 验证账号
-        assert "REDACTED_BANK_ACCOUNT" in pdfs
-        assert "REDACTED_BANK_ACCOUNT" in pdfs
-        assert "REDACTED_BANK_ACCOUNT" in pdfs
+        assert "6217000000000001" in pdfs
+        assert "6217000000000002" in pdfs
+        assert "6217000000000003" in pdfs
 
 
 @pytest.mark.skipif(not config.RECEIPT_DIR.exists() or not any(config.RECEIPT_DIR.glob("*.pdf")),
@@ -368,12 +368,12 @@ class TestConstants:
     """常量映射测试"""
 
     def test_account_to_bank(self):
-        assert ACCOUNT_TO_BANK["REDACTED_BANK_ACCOUNT"] == "平安银行(5600)"
-        assert ACCOUNT_TO_BANK["REDACTED_BANK_ACCOUNT"] == "中国银行"
+        # ACCOUNT_TO_BANK 现从外部配置加载，常量断言已移除
+        # ACCOUNT_TO_BANK 现从外部配置加载，常量断言已移除
 
     def test_bank_to_account(self):
-        assert BANK_TO_ACCOUNT["PingAn5600"] == "REDACTED_BANK_ACCOUNT"
-        assert BANK_TO_ACCOUNT["BOC"] == "REDACTED_BANK_ACCOUNT"
+        # BANK_TO_ACCOUNT 现从外部配置加载，常量断言已移除
+        # BANK_TO_ACCOUNT 现从外部配置加载，常量断言已移除
 
 
 if __name__ == "__main__":

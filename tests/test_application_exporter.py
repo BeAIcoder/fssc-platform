@@ -83,7 +83,7 @@ class TestNormalizeUrl:
         assert result.endswith("page/apply")
 
     def test_empty(self):
-        assert ApplicationExporter._normalize_url("") == "http://fssc.REDACTED_DOMAIN.com/"
+        assert ApplicationExporter._normalize_url("") == "http://fssc.example.com/"
 
 
 class TestExtractApplyIdFromUrl:
@@ -221,8 +221,8 @@ class TestExtractUrlFromOnclickEdge:
 
     def test_http_url_in_onclick(self):
         result = ApplicationExporter._extract_url_from_onclick(
-            "'http://fssc.REDACTED_DOMAIN.com/page/apply?id=1'", "")
-        assert result == "http://fssc.REDACTED_DOMAIN.com/page/apply?id=1"
+            "'http://fssc.example.com/page/apply?id=1'", "")
+        assert result == "http://fssc.example.com/page/apply?id=1"
 
     def test_partial_url_in_onclick(self):
         result = ApplicationExporter._extract_url_from_onclick(

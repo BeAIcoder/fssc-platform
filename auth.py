@@ -1,8 +1,8 @@
 """认证模块 - 处理财务共享平台的登录与登录状态检测。
 
 登录流程说明：
-- 门户地址 http://portal.REDACTED_DOMAIN.com 会重定向到
-  http://portal.REDACTED_DOMAIN.com:8080/signup/login 进行 SSO 登录
+- 门户地址 门户地址会重定向到
+  SSO 登录页面进行登录
 - 登录采用 SSO Cookie 认证方式，登录成功后 cookie 自动管理
 - 用户可能已经通过 SSO 会话登录，无需重复登录
 """
@@ -37,7 +37,7 @@ class AuthManager:
         """执行自动登录流程，支持验证码错误时重试。
 
         导航至门户地址（会重定向到 SSO 登录页面
-        http://portal.REDACTED_DOMAIN.com:8080/signup/login），
+        SSO 登录页面），
         填写用户名密码并点击登录按钮，等待登录成功的标识出现。
 
         Args:

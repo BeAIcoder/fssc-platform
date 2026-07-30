@@ -80,3 +80,9 @@ archive/deprecated_bip_v1/
 # BIP 匹配结果 JSON（含真实业务数据）
 bip_voucher_match.json
 bip_voucher_match.json.*
+
+# 弃用/调试代码目录（含内部系统地址，不入库）
+archive/
+
+# 银行账号映射配置（含真实账号）
+bank_accounts.json

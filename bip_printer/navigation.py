@@ -21,7 +21,7 @@ load_dotenv(override=True)
 
 from secrets_manager import decrypt_env
 
-BIP_URL = os.getenv("BIP_URL", "https://REDACTED_DOMAIN:18021/#/")
+BIP_URL = os.getenv("BIP_URL", "")  # 必须在 .env 中配置
 BIP_USERNAME = decrypt_env("BIP_USERNAME", "")
 BIP_PASSWORD = decrypt_env("BIP_PASSWORD", "")
 

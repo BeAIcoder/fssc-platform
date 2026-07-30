@@ -41,7 +41,7 @@ for _mod in ("browser_manager", "config", "logger", "page_utils"):
 
 # application_exporter._normalize_url 依赖 config.FSSC_BASE_URL 拼接绝对 URL，
 # 需提供真实字符串值，否则拼接结果为 MagicMock 对象
-sys.modules["config"].FSSC_BASE_URL = "http://fssc.REDACTED_DOMAIN.com"
+sys.modules["config"].FSSC_BASE_URL = "http://fssc.example.com"
 
 # 先导入 application_exporter（依赖上述 mock），再导入 attachment_manager
 from application_exporter import ApplicationExporter  # noqa: E402
@@ -66,7 +66,7 @@ from selectors import SELECTORS  # noqa: E402
 def mock_page():
     """创建模拟的 Playwright Page 对象。"""
     page = AsyncMock()
-    page.url = "http://fssc.REDACTED_DOMAIN.com/page/te/detail"
+    page.url = "http://fssc.example.com/page/te/detail"
     page.title = AsyncMock(return_value="工单详情")
     page.locator = MagicMock()
     page.evaluate = AsyncMock(return_value={})
@@ -149,18 +149,18 @@ class TestNormalizeUrl:
 
     def test_normalize_url_absolute(self):
         """验证绝对 URL 不变。"""
-        url = "http://fssc.REDACTED_DOMAIN.com/page/apply?id=1"
+        url = "http://fssc.example.com/page/apply?id=1"
         assert ApplicationExporter._normalize_url(url) == url
 
     def test_normalize_url_relative_slash(self):
         """验证以 / 开头的相对 URL 转换为绝对 URL。"""
         result = ApplicationExporter._normalize_url("/page/apply?id=1")
-        assert result == "http://fssc.REDACTED_DOMAIN.com/page/apply?id=1"
+        assert result == "http://fssc.example.com/page/apply?id=1"
 
     def test_normalize_url_relative_no_slash(self):
         """验证不以 / 开头的相对 URL 转换为绝对 URL。"""
         result = ApplicationExporter._normalize_url("page/apply?id=1")
-        assert result == "http://fssc.REDACTED_DOMAIN.com/page/apply?id=1"
+        assert result == "http://fssc.example.com/page/apply?id=1"
 
 
 class TestClassifyFileType:

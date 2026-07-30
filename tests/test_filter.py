@@ -40,7 +40,7 @@ def _make_mock_locator(**overrides):
 def mock_page():
     """创建模拟的 Playwright Page 对象。"""
     page = AsyncMock()
-    page.url = "http://fssc.REDACTED_DOMAIN.com/payment"
+    page.url = "http://fssc.example.com/payment"
     page.title = AsyncMock(return_value="付款池会计")
 
     mock_locator = _make_mock_locator()

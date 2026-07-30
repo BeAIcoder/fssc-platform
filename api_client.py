@@ -29,7 +29,7 @@ class APIClient:
         """初始化API客户端
 
         Args:
-            base_url: 平台基础URL，如 http://portal.REDACTED_DOMAIN.com
+            base_url: 平台基础URL，如 http://portal.example.com
         """
         self.base_url = base_url.rstrip("/")
         self._token: Optional[str] = None

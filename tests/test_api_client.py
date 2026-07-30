@@ -22,7 +22,7 @@ from api_client import APIClient
 @pytest.fixture
 def api_client():
     """创建 APIClient 实例（重试次数=0，避免测试变慢）。"""
-    client = APIClient("http://portal.REDACTED_DOMAIN.com")
+    client = APIClient("http://portal.example.com")
     client._max_retries = 0  # 默认不重试，重试行为在专门测试里验证
     return client
 
@@ -50,7 +50,7 @@ class TestAPIClientUpdateEndpoints:
             "data_query": [
                 {
                     "url_pattern": "/api/payment-pool/list",
-                    "url_example": "http://portal.REDACTED_DOMAIN.com/api/payment-pool/list",
+                    "url_example": "http://portal.example.com/api/payment-pool/list",
                     "method": "GET",
                 }
             ],
@@ -92,7 +92,7 @@ class TestAPIClientGetCandidatePaths:
         """验证发现的端点路径排在兜底路径前面。"""
         api_client._discovered_endpoints = {
             "data_query": [
-                {"url_pattern": "", "url_example": "http://portal.REDACTED_DOMAIN.com/api/discovered/query"},
+                {"url_pattern": "", "url_example": "http://portal.example.com/api/discovered/query"},
             ]
         }
 
@@ -118,7 +118,7 @@ class TestAPIClientGetCandidatePaths:
             "data_query": [
                 {
                     "url_pattern": "",
-                    "url_example": "http://portal.REDACTED_DOMAIN.com:8080/api/v2/payment/list?page=1",
+                    "url_example": "http://portal.example.com:8080/api/v2/payment/list?page=1",
                 }
             ]
         }
@@ -131,7 +131,7 @@ class TestAPIClientGetCandidatePaths:
         """验证去重逻辑。"""
         api_client._discovered_endpoints = {
             "data_query": [
-                {"url_pattern": "", "url_example": "http://portal.REDACTED_DOMAIN.com/api/payment-pool/list"},
+                {"url_pattern": "", "url_example": "http://portal.example.com/api/payment-pool/list"},
             ]
         }
 
@@ -148,7 +148,7 @@ class TestAPIClientGetCandidatePaths:
         """验证 url_pattern 中的 {id} 占位符被正确替换。"""
         api_client._discovered_endpoints = {
             "data_query": [
-                {"url_pattern": "http://portal.REDACTED_DOMAIN.com/api/record/{id}", "url_example": ""},
+                {"url_pattern": "http://portal.example.com/api/record/{id}", "url_example": ""},
             ]
         }
 
