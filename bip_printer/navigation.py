@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -12,8 +11,6 @@ from dotenv import load_dotenv
 from playwright.async_api import (
     Page,
     Frame,
-    Browser,
-    Playwright,
     async_playwright,
 )
 
@@ -47,6 +44,7 @@ from bip_printer.constants import (
 from bip_printer.utils import (
     log as _log,
 )
+from logger import log_error
 
 OUTPUT_DIR = config.OUTPUT_DIR
 MATCH_FILE = config.V2_MATCH_FILE
@@ -72,7 +70,7 @@ class BIPNavigationMixin:
             ],
         )
         self.context = await self.browser.new_context(
-            viewport={"width": 1920, "height": 1080},
+            viewport={"width": config.VIEWPORT_WIDTH, "height": config.VIEWPORT_HEIGHT},
             accept_downloads=True,
             ignore_https_errors=True,
         )
@@ -123,11 +121,12 @@ class BIPNavigationMixin:
             for selector in ["img[src*='captcha']", "img[src*='code']", "img[alt*='验证']"]:
                 try:
                     img = cas_frame.locator(selector).first
-                    if await img.is_visible(timeout=2000):
+                    if await img.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         img_src = await img.get_attribute("src") or ""
                         if img_src:
                             break
-                except Exception:
+                except Exception as e:
+                    log_error("查找验证码图片失败", e)
                     continue
 
             if not img_src:
@@ -163,7 +162,8 @@ class BIPNavigationMixin:
                             best_code = final_code
                             best_score = score
                             _log(f"验证码OCR: {code} -> {final_code}, 评分: {score}")
-                except Exception:
+                except Exception as e:
+                    log_error("验证码OCR识别失败", e)
                     continue
 
             if not best_code:
@@ -173,9 +173,9 @@ class BIPNavigationMixin:
             # 4. 填写验证码
             code_input = cas_frame.locator("#inputCode")
             await code_input.fill("")
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(config.UI_MICRO_WAIT)
             await code_input.fill(best_code)
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(config.UI_INPUT_WAIT)
 
             # 验证填写结果
             actual = await code_input.input_value()
@@ -191,7 +191,7 @@ class BIPNavigationMixin:
                     }""",
                     best_code,
                 )
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(config.UI_INPUT_WAIT)
 
             _log(f"验证码识别结果: {best_code}", "OK")
             return True
@@ -208,8 +208,8 @@ class BIPNavigationMixin:
         print("[1/5] 登录 BIP 系统")
         print("─" * 70)
 
-        await self.main_page.goto(BIP_URL, wait_until="networkidle", timeout=60000)
-        await asyncio.sleep(5)
+        await self.main_page.goto(BIP_URL, wait_until="networkidle", timeout=config.DOWNLOAD_TIMEOUT_MS)
+        await asyncio.sleep(config.UI_MODAL_WAIT)
 
         # 查找CAS登录iframe
         cas_frame = None
@@ -240,10 +240,11 @@ class BIPNavigationMixin:
                         # 刷新验证码
                         try:
                             refresh_img = cas_frame.locator("img[src*='captcha'], img[src*='code']").first
-                            if await refresh_img.is_visible(timeout=2000):
+                            if await refresh_img.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                                 await refresh_img.click()
-                                await asyncio.sleep(1)
-                        except Exception:
+                                await asyncio.sleep(config.UI_SHORT_WAIT)
+                        except Exception as e:
+                            log_error("刷新验证码失败", e)
                             pass
 
                     if await self._solve_bip_captcha(cas_frame):
@@ -260,16 +261,16 @@ class BIPNavigationMixin:
 
                 # 等待登录完成（自动识别或手动输入）
                 for i in range(150):  # 最多5分钟
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                     if not any("cas/login" in (f.url or "") for f in self.main_page.frames):
                         _log(f"登录成功 ({i*2}s)", "OK")
-                        await asyncio.sleep(5)
+                        await asyncio.sleep(config.UI_MODAL_WAIT)
                         return True
                     # 检查是否有错误提示（验证码错误）
                     if captcha_solved and i < 5:
                         try:
                             error_el = cas_frame.locator(".error, .errmsg, [class*='error'], #msg")
-                            if await error_el.is_visible(timeout=1000):
+                            if await error_el.is_visible(timeout=config.UI_PROBE_TIMEOUT_MS):
                                 error_text = await error_el.inner_text()
                                 if "验证码" in error_text or "错误" in error_text:
                                     _log(f"验证码错误: {error_text[:50]}，尝试重新识别", "WARN")
@@ -277,7 +278,8 @@ class BIPNavigationMixin:
                                     if await self._solve_bip_captcha(cas_frame):
                                         await cas_frame.locator("#submit_btn_login").click()
                                         _log("已重新提交登录")
-                        except Exception:
+                        except Exception as e:
+                            log_error("检查登录错误提示失败", e)
                             pass
                 _log("登录超时", "ERROR")
                 return False
@@ -291,10 +293,10 @@ class BIPNavigationMixin:
         # 等待登录完成
         print("  等待登录完成...")
         for i in range(150):
-            await asyncio.sleep(2)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
             if not any("cas/login" in (f.url or "") for f in self.main_page.frames):
                 _log(f"登录成功 ({i*2}s)", "OK")
-                await asyncio.sleep(5)
+                await asyncio.sleep(config.UI_MODAL_WAIT)
                 return True
 
         _log("登录超时", "ERROR")
@@ -348,7 +350,7 @@ class BIPNavigationMixin:
             if i % 15 == 0 and i > 0:
                 _log(f"等待手动导航... ({i*2}s)", "WARN")
 
-            await asyncio.sleep(2)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
         else:
             _log("等待超时，未检测到凭证查询页面", "ERROR")
             return False
@@ -380,11 +382,11 @@ class BIPNavigationMixin:
                 }""",
                 text,
             )
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(config.UI_RENDER_WAIT)
 
             # 现在Playwright click应该能工作
             loc = self.main_page.locator(f"text={text}").first
-            if await loc.is_visible(timeout=3000):
+            if await loc.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                 await loc.click(force=True)
                 return True
         except Exception as e:
@@ -408,10 +410,11 @@ class BIPNavigationMixin:
                 # 如果坐标在视口外，先滚动
                 if box['y'] < 0 or box['y'] > 1080:
                     await self.main_page.evaluate(f"window.scrollTo(0, {max(0, int(box['y'])-200)})")
-                    await asyncio.sleep(0.3)
+                    await asyncio.sleep(config.UI_CLICK_WAIT)
                 await self.main_page.mouse.click(box['x'], box['y'])
                 return True
-        except Exception:
+        except Exception as e:
+            log_error("坐标点击失败", e)
             pass
 
         # 策略3: 在子frame中尝试
@@ -420,10 +423,11 @@ class BIPNavigationMixin:
                 continue
             try:
                 loc = f.locator(f"text={text}").first
-                if await loc.is_visible(timeout=2000):
+                if await loc.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     await loc.click(force=True)
                     return True
-            except Exception:
+            except Exception as e:
+                log_error("子frame点击失败", e)
                 continue
 
         return False
@@ -440,7 +444,7 @@ class BIPNavigationMixin:
         _log("尝试自动点击菜单...")
 
         # 等待页面完全加载
-        await asyncio.sleep(3)
+        await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
         await self.main_page.evaluate("window.scrollTo(0, 0)")
 
         for attempt in range(5):
@@ -456,12 +460,13 @@ class BIPNavigationMixin:
                 for sel in changyong_selectors:
                     try:
                         loc = self.main_page.locator(sel).first
-                        if await loc.is_visible(timeout=2000):
+                        if await loc.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                             await loc.click(force=True)
                             _log(f"点击收藏菜单 '常用' ({sel})", "OK")
                             clicked_changyong = True
                             break
-                    except Exception:
+                    except Exception as e:
+                        log_error("点击收藏菜单常用失败", e)
                         continue
 
                 if not clicked_changyong:
@@ -470,11 +475,12 @@ class BIPNavigationMixin:
                         await self.main_page.mouse.click(77, 134)  # center of sceneApp
                         _log("坐标点击 '常用' (77, 134)", "OK")
                         clicked_changyong = True
-                    except Exception:
+                    except Exception as e:
+                        log_error("坐标点击常用失败", e)
                         pass
 
                 if clicked_changyong:
-                    await asyncio.sleep(3)
+                    await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
                     # 点击"凭证查询" - 展开后应该出现在子菜单
                     pzcx_selectors = [
@@ -487,10 +493,10 @@ class BIPNavigationMixin:
                     for sel in pzcx_selectors:
                         try:
                             loc = self.main_page.locator(sel).first
-                            if await loc.is_visible(timeout=3000):
+                            if await loc.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                                 await loc.click(force=True)
                                 _log(f"点击 '凭证查询' ({sel})", "OK")
-                                await asyncio.sleep(5)
+                                await asyncio.sleep(config.UI_MODAL_WAIT)
 
                                 # 检查是否到达
                                 frame, page = await self._find_voucher_page()
@@ -499,7 +505,8 @@ class BIPNavigationMixin:
                                     self._frame_cache_page = page
                                     return True
                                 break  # 点击了但没到达，跳出内层循环
-                        except Exception:
+                        except Exception as e:
+                            log_error("点击凭证查询失败", e)
                             continue
 
                     # 再次检查（可能在新tab中打开）
@@ -527,28 +534,29 @@ class BIPNavigationMixin:
                     for sel in menu_btn_selectors:
                         try:
                             loc = self.main_page.locator(sel).first
-                            if await loc.is_visible(timeout=2000):
+                            if await loc.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                                 await loc.click(force=True)
                                 _log(f"点击菜单按钮 ({sel})", "OK")
-                                await asyncio.sleep(2)
+                                await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                                 break
-                        except Exception:
+                        except Exception as e:
+                            log_error("点击菜单按钮失败", e)
                             continue
 
                     # 侧边栏展开后，"常用"应该可见
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                     loc = self.main_page.locator("span.topText-domain:has-text('常用')").first
-                    if await loc.is_visible(timeout=3000):
+                    if await loc.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                         await loc.click(force=True)
                         _log("点击侧边栏 '常用'", "OK")
-                        await asyncio.sleep(2)
+                        await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
                         # 点击"凭证查询"
                         loc2 = self.main_page.locator("div.service-node:has-text('凭证查询')").first
-                        if await loc2.is_visible(timeout=3000):
+                        if await loc2.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                             await loc2.click(force=True)
                             _log("点击侧边栏 '凭证查询'", "OK")
-                            await asyncio.sleep(5)
+                            await asyncio.sleep(config.UI_MODAL_WAIT)
 
                             frame, page = await self._find_voucher_page()
                             if frame:
@@ -598,7 +606,7 @@ class BIPNavigationMixin:
                     )
                     if navigated:
                         _log(f"Vue路由导航: {navigated}", "OK")
-                        await asyncio.sleep(5)
+                        await asyncio.sleep(config.UI_MODAL_WAIT)
                         frame, page = await self._find_voucher_page()
                         if frame:
                             self._frame_cache = frame
@@ -613,8 +621,8 @@ class BIPNavigationMixin:
                     _log("尝试直接URL导航...")
                     for hash_path in ["voucherquery", "pzcx", "gl/voucherquery", "gl/pzcx"]:
                         url = BIP_URL.rstrip("#/") + "#/" + hash_path
-                        await self.main_page.goto(url, wait_until="networkidle", timeout=30000)
-                        await asyncio.sleep(5)
+                        await self.main_page.goto(url, wait_until="networkidle", timeout=config.DEFAULT_TIMEOUT_MS)
+                        await asyncio.sleep(config.UI_MODAL_WAIT)
                         frame, page = await self._find_voucher_page()
                         if frame:
                             self._frame_cache = frame
@@ -623,7 +631,7 @@ class BIPNavigationMixin:
                 except Exception as e:
                     _log(f"URL导航失败: {e}", "WARN")
 
-            await asyncio.sleep(3)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
         return False
 
@@ -687,12 +695,14 @@ class BIPNavigationMixin:
             for sel in BILLCODE_SELECTORS:
                 try:
                     el = frame.locator(sel).first
-                    if await el.is_visible(timeout=1000):
+                    if await el.is_visible(timeout=config.UI_PROBE_TIMEOUT_MS):
                         _log(f"{indent}[selector] 找到凭证号输入框: {sel[:40]}")
                         return frame, page
-                except Exception:
+                except Exception as e:
+                    log_error("检测凭证号输入框失败", e)
                     continue
-        except Exception:
+        except Exception as e:
+            log_error("元素选择器检测失败", e)
             pass
 
         # 策略2: HTML关键词检测
@@ -707,7 +717,8 @@ class BIPNavigationMixin:
                         f"{indent}[keyword] 关键词匹配 ({', '.join(matched[:3])})"
                     )
                     return frame, page
-        except Exception:
+        except Exception as e:
+            log_error("HTML关键词检测失败", e)
             pass
 
         # 策略3: 递归检查子iframe
@@ -716,7 +727,8 @@ class BIPNavigationMixin:
                 result = await self._check_frame(child_frame, page, depth + 1)
                 if result[0]:
                     return result
-        except Exception:
+        except Exception as e:
+            log_error("递归检查子iframe失败", e)
             pass
 
         return None, None
@@ -731,7 +743,7 @@ class BIPNavigationMixin:
                 await self._frame_cache.evaluate("() => true")
                 # 验证凭证号输入框仍然存在
                 billcode = self._frame_cache.locator('[fieldid="bd_voucherlist|billcode"]').first
-                if await billcode.is_visible(timeout=2000):
+                if await billcode.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     return self._frame_cache, self._frame_cache_page
                 else:
                     _log("缓存frame中凭证号输入框不可见，重新查找", "WARN")
@@ -866,9 +878,9 @@ class BIPNavigationMixin:
         try:
             # 方式1: ESC键关闭弹窗
             await target_page.keyboard.press("Escape")
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(config.UI_CLICK_WAIT)
             await target_page.keyboard.press("Escape")
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(config.UI_CLICK_WAIT)
 
             # 方式2: 只关闭打印预览/对话框等浮层，不关闭凭证查询内容
             await target_page.evaluate("""() => {
@@ -892,11 +904,11 @@ class BIPNavigationMixin:
                     el.style.zIndex = '-1';
                 });
             }""")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(config.UI_RENDER_WAIT)
 
             # 方式3: 再次ESC
             await target_page.keyboard.press("Escape")
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(config.UI_CLICK_WAIT)
 
         except Exception as e:
             _log(f"关闭弹窗时出错: {e}", "WARN")
@@ -911,7 +923,8 @@ class BIPNavigationMixin:
                     el.style.zIndex = '-1';
                 });
             }""")
-        except Exception:
+        except Exception as e:
+            log_error("隐藏col-float浮层失败", e)
             pass
 
     # ── 核心操作：设置会计期间 ──

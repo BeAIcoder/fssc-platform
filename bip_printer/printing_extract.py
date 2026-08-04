@@ -4,11 +4,14 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import config
 from bip_printer.models import BOOK_SHORT_MAP as _BOOK_SHORT_MAP
 from bip_printer.utils import (
     extract_number as _extract_number,
     log as _log,
 )
+from utils.pdf_utils import extract_text_from_page
+from logger import log_error
 
 
 async def click_header_checkbox(mixin, frame) -> bool:
@@ -33,13 +36,14 @@ async def click_header_checkbox(mixin, frame) -> bool:
         await frame.evaluate("""() => {
             document.querySelectorAll('input[type="checkbox"]:checked').forEach(cb => cb.click());
         }""")
-        await asyncio.sleep(0.3)
-    except Exception:
+        await asyncio.sleep(config.UI_CLICK_WAIT)
+    except Exception as e:
+        log_error("取消已勾选checkbox失败", e)
         pass
 
     # 隐藏浮层
     await mixin._hide_col_float(frame)
-    await asyncio.sleep(0.2)
+    await asyncio.sleep(config.UI_INPUT_WAIT)
 
     # ── 关键步骤：滚动表格，强制渲染所有虚拟化行 ──
     try:
@@ -85,7 +89,7 @@ async def click_header_checkbox(mixin, frame) -> bool:
         }""")
         if scroll_result and scroll_result.get('scrolled'):
             _log(f"表格滚动完成: scrollHeight={scroll_result.get('scrollHeight',0)}, checkboxes={scroll_result.get('checkboxCount',0)}", "INFO")
-            await asyncio.sleep(0.5)  # 等待Vue渲染
+            await asyncio.sleep(config.UI_RENDER_WAIT)  # 等待Vue渲染
     except Exception as e:
         _log(f"表格滚动失败: {e}", "WARN")
 
@@ -98,12 +102,13 @@ async def click_header_checkbox(mixin, frame) -> bool:
     for sel in header_cb_selectors:
         try:
             cb = frame.locator(sel).first
-            if await cb.is_visible(timeout=3000):
-                await cb.click(force=True, timeout=5000)
+            if await cb.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
+                await cb.click(force=True, timeout=config.UI_ELEMENT_TIMEOUT_MS)
                 _log(f"✅ 全选成功 (Playwright: {sel[:50]})", "OK")
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(config.UI_RENDER_WAIT)
                 return True
-        except Exception:
+        except Exception as e:
+            log_error("Playwright点击全选失败", e)
             continue
 
     # 策略2: JS点击第一个checkbox（通常是header）
@@ -118,7 +123,7 @@ async def click_header_checkbox(mixin, frame) -> bool:
         }""")
         if js_result and js_result.get('clicked'):
             _log(f"✅ 全选成功 (JS: 第1个checkbox, 共{js_result.get('total',0)}个checkbox)", "OK")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(config.UI_RENDER_WAIT)
             return True
     except Exception as e:
         _log(f"JS全选失败: {e}", "WARN")
@@ -142,7 +147,7 @@ async def click_header_checkbox(mixin, frame) -> bool:
         }""")
         if js_result2 and js_result2.get('clicked'):
             _log(f"✅ 全选成功 (label点击, via={js_result2.get('via')})", "OK")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(config.UI_RENDER_WAIT)
             return True
     except Exception as e:
         _log(f"label全选失败: {e}", "WARN")
@@ -196,7 +201,6 @@ def extract_target_page(
         return result
 
     try:
-        import io
         doc = _fitz.open(stream=pdf_bytes, filetype="pdf")
         result["pages_total"] = doc.page_count
 
@@ -221,7 +225,7 @@ def extract_target_page(
         # 逐页3D匹配
         matched_pages = []
         for pi in range(doc.page_count):
-            page_text = doc[pi].get_text()
+            page_text = extract_text_from_page(doc, pi)
 
             # 检查是否包含凭证内容
             if "记账凭证" not in page_text and "凭证号" not in page_text:
@@ -272,7 +276,7 @@ def extract_target_page(
                 verify_doc = _fitz.open(str(save_path))
                 all_text = ""
                 for pi in range(verify_doc.page_count):
-                    all_text += verify_doc[pi].get_text() + "\n"
+                    all_text += extract_text_from_page(verify_doc, pi) + "\n"
                 verify_doc.close()
 
                 # 提取实际期间
@@ -289,7 +293,8 @@ def extract_target_page(
                     result["actual_book_short"] = _BOOK_SHORT_MAP.get(
                         book_match.group(1).strip(), book_match.group(1).strip()[:10]
                     )
-            except Exception:
+            except Exception as e:
+                log_error("提取实际值失败", e)
                 pass
 
             result["success"] = True
@@ -308,7 +313,8 @@ def extract_target_page(
         try:
             save_path.write_bytes(pdf_bytes)
             result["success"] = True
-        except Exception:
+        except Exception as e:
+            log_error("降级保存原始PDF失败", e)
             result["success"] = False
         _log(f"PDF提取异常: {e}", "ERROR")
 

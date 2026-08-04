@@ -28,7 +28,7 @@ import asyncio
 import os
 from typing import Optional
 
-from playwright.async_api import async_playwright, Page, Frame, Browser, BrowserContext, Playwright
+from playwright.async_api import Page, Frame, Browser, BrowserContext, Playwright
 
 # ── 环境配置（config.py 在导入时已调用 load_dotenv）──
 import config
@@ -38,26 +38,13 @@ BIP_URL = os.getenv("BIP_URL", "")  # 必须在 .env 中配置
 BIP_USERNAME = decrypt_env("BIP_USERNAME", "")
 BIP_PASSWORD = decrypt_env("BIP_PASSWORD", "")
 # 凭据校验延迟到 setup() 中执行（_validate_bip_credentials）
-from bip_printer.models import VoucherRecord, BOOK_SHORT_MAP as _BOOK_SHORT_MAP
-from bip_printer.constants import (
-    VOUCHER_KEYWORDS, BILLCODE_SELECTORS, SEARCH_SELECTORS, PRINT_SELECTORS,
-)
-from bip_printer.utils import (
-    extract_number as _extract_number,
-    verify_pdf_content as _verify_pdf_content,
-    log as _log,
-)
 from bip_printer.navigation import BIPNavigationMixin
 from bip_printer.query import BIPQueryMixin
 from bip_printer.printing import BIPPrintingMixin
 
 OUTPUT_DIR = config.OUTPUT_DIR
-MATCH_FILE = config.V2_MATCH_FILE
 PDF_DIR = config.BIP_PDF_DIR
 PDF_DIR.mkdir(parents=True, exist_ok=True)
-
-# ── 加载匹配数据（委托给 printing.py 中的同名函数）──
-from bip_printer.printing import _load_matched_vouchers  # noqa: E402
 
 
 # ── BIPPrinter 主类（继承 3 个 mixin，仅保留初始化和静态方法）──

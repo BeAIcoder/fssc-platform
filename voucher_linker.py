@@ -23,18 +23,16 @@ import re
 import sys
 from pathlib import Path
 from collections import defaultdict
+from utils.ledger_utils import to_float
+from utils.report_utils import ColorScheme
+from utils.pdf_utils import extract_text_from_page, open_pdf
+from logger import log_error
 
 try:
     import openpyxl
-    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.styles import Font
 except ImportError:
     print("需要安装 openpyxl: pip install openpyxl")
-    sys.exit(1)
-
-try:
-    import fitz
-except ImportError:
-    print("需要安装 PyMuPDF: pip install PyMuPDF")
     sys.exit(1)
 
 import config
@@ -100,7 +98,7 @@ class VoucherVerifier:
 
     def _load_match(self) -> dict:
         if not MATCH_V2_FILE.exists():
-            print(f"  ⚠️ 匹配文件不存在: {MATCH_V2_FILE}")
+            log_error("凭证验证", f"匹配文件不存在: {MATCH_V2_FILE}")
             return {"matched": [], "partial_match": [], "unmatched": []}
         with open(MATCH_V2_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
@@ -158,10 +156,10 @@ class VoucherVerifier:
             return info
 
         try:
-            doc = fitz.open(str(pdf_path))
+            doc = open_pdf(pdf_path)
             all_text = ""
-            for page in doc:
-                all_text += page.get_text() + "\n"
+            for i in range(doc.page_count):
+                all_text += extract_text_from_page(doc, i) + "\n"
             doc.close()
             info["raw_text"] = all_text[:3000]
 
@@ -190,7 +188,7 @@ class VoucherVerifier:
                 if in_total:
                     amounts = re.findall(r"(-?[\d,]+\.\d{2})", line)
                     for a in amounts:
-                        val = float(a.replace(",", ""))
+                        val = to_float(a)
                         if val != 0:
                             info["amounts"].append(abs(val))
                     if info["amounts"]:
@@ -207,7 +205,7 @@ class VoucherVerifier:
                 for i in range(entry_start, len(lines)):
                     amounts = re.findall(r"(-?[\d,]+\.\d{2})", lines[i])
                     for a in amounts:
-                        val = float(a.replace(",", ""))
+                        val = to_float(a)
                         if val != 0:
                             info["amounts"].append(abs(val))
 
@@ -228,7 +226,7 @@ class VoucherVerifier:
 
         return info
 
-    def verify_all(self, verbose: bool = False) -> dict:
+    def verify_all(self, verbose: bool = False) -> tuple[dict, int]:
         """全量验证"""
         matched = self.match_data.get("matched", [])
         partial = self.match_data.get("partial_match", [])
@@ -356,7 +354,7 @@ class VoucherVerifier:
 
         return results, checked
 
-    def export_excel(self, results: dict, checked: int):
+    def export_excel(self, results: dict, checked: int) -> None:
         """导出Excel汇总报告"""
         wb = openpyxl.Workbook()
 
@@ -368,8 +366,8 @@ class VoucherVerifier:
         ws1.append(headers)
         for cell in ws1[1]:
             cell.font = Font(bold=True)
-            cell.fill = PatternFill("solid", fgColor="4472C4")
-            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = ColorScheme.HEADER_BG
+            cell.font = ColorScheme.HEADER_FONT
 
         for cat, records in results.items():
             for r in records:
@@ -428,7 +426,7 @@ class VoucherVerifier:
         print(f"  📊 Excel报告: {out_path}")
         return out_path
 
-    def update_ledger(self, results: dict):
+    def update_ledger(self, results: dict) -> None:
         """更新台账Excel的"会计凭证"列✅标记"""
         # 找台账文件
         candidates = list(PAYMENT_ACCOUNT_DIR.glob("付款台账_合同及付款单_*.xlsx"))
@@ -481,11 +479,11 @@ class VoucherVerifier:
 
             if doc_no in verified_docs:
                 ws.cell(r, voucher_col).value = "✅"
-                ws.cell(r, voucher_col).fill = PatternFill("solid", fgColor="C6EFCE")
+                ws.cell(r, voucher_col).fill = ColorScheme.GREEN
                 updated += 1
             elif doc_no in mismatch_docs:
                 ws.cell(r, voucher_col).value = "❌"
-                ws.cell(r, voucher_col).fill = PatternFill("solid", fgColor="FFC7CE")
+                ws.cell(r, voucher_col).fill = ColorScheme.RED
 
         wb.save(str(ledger_path))
         wb.close()
@@ -496,7 +494,7 @@ class VoucherVerifier:
 #  主函数
 # ════════════════════════════════════════════════════════════════════
 
-def main():
+def main() -> None:
     verbose = "--verbose" in sys.argv
     update = "--update-ledger" in sys.argv
 
@@ -506,12 +504,12 @@ def main():
 
     verifier = VoucherVerifier()
 
-    print(f"\n🔍 开始验证...")
+    print("\n🔍 开始验证...")
     results, checked = verifier.verify_all(verbose=verbose)
 
     # 汇总
     print(f"\n{'='*70}")
-    print(f"  验证结果汇总")
+    print("  验证结果汇总")
     print(f"{'='*70}")
     print(f"  已验证(有PDF): {checked}")
     print(f"  ✅ 全部通过:   {len(results['ok'])}")
@@ -541,12 +539,12 @@ def main():
             print(f"    {book}: {len(items)} 条")
 
     # 导出Excel
-    print(f"\n📊 导出报告...")
+    print("\n📊 导出报告...")
     verifier.export_excel(results, checked)
 
     # 更新台账
     if update:
-        print(f"\n📝 更新台账Excel...")
+        print("\n📝 更新台账Excel...")
         verifier.update_ledger(results)
 
     print(f"\n{'='*70}")

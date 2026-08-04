@@ -38,6 +38,7 @@ import argparse
 import asyncio
 import importlib
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -61,13 +62,14 @@ else:
 # 映射 script 文件名 → (模块名, 入口函数名, 是否 async)
 # 用于 frozen 模式或 --in-process 时直接 import 调用，无需 subprocess
 STAGE_REGISTRY: dict[str, tuple[str, str, bool]] = {
+    "main.py": ("main", "main", True),
+    "bip_export_vouchers.py": ("bip_export_vouchers", "main", True),
     "bip_match_v2.py": ("bip_match_v2", "main", False),
     "bip_print_final.py": ("bip_print_final", "main", True),
     "match_and_verify.py": ("match_and_verify", "main", False),
     "merge_abc.py": ("merge_abc", "main", False),
     "fix_vouchers_and_receipts.py": ("fix_vouchers_and_receipts", "main", False),
     "verify_abc.py": ("verify_abc", "main", False),
-    "main.py": ("main", "main", True),
 }
 
 
@@ -84,7 +86,7 @@ def _setup_frozen_environment() -> None:
         os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(browsers_dir))
     else:
         print(f"[warn] 未找到浏览器目录: {browsers_dir}")
-        print(f"  BIP 打印阶段需要 Playwright Chromium。")
+        print("  BIP 打印阶段需要 Playwright Chromium。")
         print(f"  请将浏览器复制到: {browsers_dir}")
 
 
@@ -280,8 +282,10 @@ class PlatformRunner:
 
         t0 = time.monotonic()
         # 临时替换 sys.argv，防止 stage 内部 argparse 解析 run_platform 的参数
+        # 同时传递 platform.toml 中声明的 args
         original_argv = sys.argv
-        sys.argv = [script_name]
+        stage_args = shlex.split(stage.get("args", "")) if stage.get("args") else []
+        sys.argv = [script_name] + stage_args
         try:
             mod = importlib.import_module(module_name)
             entry = getattr(mod, func_name)
@@ -344,7 +348,8 @@ class PlatformRunner:
         if use_inprocess:
             code, elapsed = self.run_stage_inprocess(stage, verbose=verbose)
         else:
-            cmd = [sys.executable, str(script)]
+            stage_args = shlex.split(stage.get("args", "")) if stage.get("args") else []
+            cmd = [sys.executable, str(script)] + stage_args
             if verbose:
                 print(f"\n{'='*60}\n  阶段: {stage['name']}  ->  {' '.join(cmd)}\n{'='*60}")
             t0 = time.monotonic()
@@ -585,7 +590,7 @@ class PlatformRunner:
         if failures:
             names = ", ".join(f"{n}({c})" for n, c in failures)
             print(f"\n[结果] 失败 stage: {names}")
-            print(f"  可用 --resume 断点续跑，跳过已成功的 stage")
+            print("  可用 --resume 断点续跑，跳过已成功的 stage")
             return 1
         print("\n[结果] 全部 stage 成功完成。" if not args.dry_run else "\n[结果] dry-run 完成。")
         # 全部成功 → 状态文件保留但下次 resume 会识别全量完成

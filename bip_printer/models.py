@@ -6,16 +6,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Protocol, runtime_checkable
+from typing import Optional, Protocol, runtime_checkable, TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from playwright.async_api import Page, BrowserContext, Browser, Playwright, Frame
 
-# 账簿全称→简称映射（用于PDF内容验证）
-BOOK_SHORT_MAP: dict[str, str] = {
-    "金湾广场项目": "金湾",
-    "园洲商务中心项目": "园洲",
-    "示例商业管理有限公司": "示例",
-    "茶溪商业街项目": "茶溪",
-}
+# 账簿全称→简称映射（统一引用 config 单一数据源，re-export for bip_printer.__init__）
+from config import BOOK_FULL_TO_SHORT as BOOK_SHORT_MAP
+BOOK_SHORT_MAP = BOOK_SHORT_MAP  # re-export
 
 
 @dataclass

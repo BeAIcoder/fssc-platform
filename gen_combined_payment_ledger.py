@@ -14,6 +14,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.properties import PageSetupProperties
 
 from config import OUTPUT_DIR, COMPANY_CODE_MAP
+from utils.ledger_utils import to_float
 
 
 # ── 数据源（默认值，可通过参数覆盖）──────────────────────────
@@ -24,8 +25,8 @@ from config import OUTPUT_DIR, COMPANY_CODE_MAP
 DATE_START = datetime(2026, 1, 1)
 DATE_END = datetime(2026, 6, 30)
 
-# 目标业务来源
-TARGET_SOURCES = {"合同付款单", "合同分摊付款单", "付款单"}
+# 目标业务来源（含差旅报销单、招待费报销单，全部参与ABC合并）
+TARGET_SOURCES = {"合同付款单", "合同分摊付款单", "付款单", "差旅报销单", "业务招待报销单"}
 
 # ── 表头定义 ─────────────────────────────────────────────
 # (内部字段名, 中文显示名, 列宽)
@@ -95,16 +96,8 @@ class CombinedLedgerGenerator:
 
     @staticmethod
     def parse_amount(value) -> float:
-        """将字符串金额解析为浮点数。"""
-        if value is None:
-            return 0.0
-        s = str(value).replace(",", "").replace("，", "").strip()
-        if not s:
-            return 0.0
-        try:
-            return float(s)
-        except ValueError:
-            return 0.0
+        """将字符串金额解析为浮点数（委托给 utils.ledger_utils.to_float）。"""
+        return to_float(value)
 
     @staticmethod
     def parse_date(value) -> datetime | None:
@@ -148,7 +141,7 @@ class CombinedLedgerGenerator:
             r["project_name"] = self.company_code_map.get(code, code)
             filtered.append(r)
 
-        source_order = {"合同付款单": 0, "合同分摊付款单": 1, "付款单": 2}
+        source_order = {"合同付款单": 0, "合同分摊付款单": 1, "付款单": 2, "差旅报销单": 3, "业务招待报销单": 4}
         filtered.sort(key=lambda x: (
             source_order.get(x.get("business_source", ""), 99),
             self.parse_date(x.get("actual_payment_date", "")) or datetime.min,
@@ -271,7 +264,6 @@ class CombinedLedgerGenerator:
             group_amount = 0.0
 
             for row_offset, record in enumerate(group_records):
-                local_row = row_offset
                 row_fill = even_fill if (global_row_counter % 2 == 0) else odd_fill
 
                 for col_idx, (field_name, _, _) in enumerate(COMBINED_HEADERS, 1):

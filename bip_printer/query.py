@@ -6,7 +6,6 @@ import json
 import re
 
 from playwright.async_api import (
-    Page,
     Frame,
 )
 
@@ -18,6 +17,7 @@ from bip_printer.utils import (
     extract_number as _extract_number,
     log as _log,
 )
+from logger import log_error
 
 OUTPUT_DIR = config.OUTPUT_DIR
 MATCH_FILE = config.V2_MATCH_FILE
@@ -59,12 +59,13 @@ class BIPQueryMixin:
             for sel in period_btn_selectors:
                 try:
                     btn = frame.locator(sel).first
-                    if await btn.is_visible(timeout=2000):
+                    if await btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         await btn.click(force=True)
                         _log(f"点击期间按钮: {sel[:50]}", "OK")
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                         return True
-                except Exception:
+                except Exception as e:
+                    log_error("点击期间按钮失败", e)
                     continue
 
             # 方式2: 查找会计期间输入框并用Playwright fill
@@ -77,27 +78,29 @@ class BIPQueryMixin:
             for sel in period_input_selectors:
                 try:
                     inp = frame.locator(sel).first
-                    if await inp.is_visible(timeout=2000):
+                    if await inp.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         await inp.fill(period_formatted)
                         await inp.press("Enter")
                         _log(f"填入期间: {period_formatted} ({sel[:40]})", "OK")
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                         return True
-                except Exception:
+                except Exception as e:
+                    log_error("填入期间输入框失败", e)
                     continue
 
             # 方式3: 点击包含期间文本的元素
             try:
                 el = frame.locator(f'text="{period_formatted}"').first
-                if await el.is_visible(timeout=2000):
+                if await el.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     await el.click(force=True)
                     _log(f"点击期间文本: {period_formatted}", "OK")
-                    await asyncio.sleep(1)
+                    await asyncio.sleep(config.UI_SHORT_WAIT)
                     return True
-            except Exception:
+            except Exception as e:
+                log_error("点击期间文本失败", e)
                 pass
 
-            _log(f"未找到会计期间设置控件，尝试继续", "WARN")
+            _log("未找到会计期间设置控件，尝试继续", "WARN")
             return False
 
         except Exception as e:
@@ -130,28 +133,56 @@ class BIPQueryMixin:
         # 1. 检查当前账簿是否已是目标
         try:
             current_display = frame.locator('[fieldid="bd_voucherlist|accbook_referTagList"]').first
-            if await current_display.is_visible(timeout=2000):
+            if await current_display.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                 current_text = (await current_display.inner_text()).strip()
                 if book_full in current_text:
                     _log(f"当前账簿已是 {label}，无需切换", "OK")
                     return True
                 _log(f"当前账簿: {current_text[:30]}")
-        except Exception:
+        except Exception as e:
+            log_error("检查当前账簿失败", e)
             pass
 
         # 2. 关闭当前账簿tag → 点击参照图标
+        # 先确保之前的弹窗已关闭（避免残留弹窗导致搜索返回空）
+        try:
+            stale_modal = await frame.evaluate("""() => {
+                const m = document.querySelector('.wui-modal-open, .mdf-modal, .wui-modal, [class*="modal-open"]');
+                if (!m || m.offsetWidth === 0) return false;
+                // 尝试点击取消/关闭按钮
+                const btns = m.querySelectorAll('button, [role="button"], .wui-button, a, span');
+                for (const btn of btns) {
+                    const t = (btn.innerText || '').trim();
+                    const r = btn.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0 && (t === '取消' || t === '关闭' || t === '×')) {
+                        btn.click();
+                        return true;
+                    }
+                }
+                // ESC fallback
+                document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', keyCode: 27, bubbles: true}));
+                return true;
+            }""")
+            if stale_modal:
+                _log("检测到残留弹窗，已关闭", "OK")
+                await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
+        except Exception as e:
+            log_error("关闭残留弹窗失败", e)
+            pass
+
         try:
             close_btn = frame.locator('[fieldid="bd_voucherlist|accbook_close"]').first
-            if await close_btn.is_visible(timeout=2000):
+            if await close_btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                 await close_btn.click(force=True)
                 _log("关闭当前账簿tag", "OK")
-                await asyncio.sleep(1)
-        except Exception:
+                await asyncio.sleep(config.UI_SHORT_WAIT)
+        except Exception as e:
+            log_error("关闭当前账簿tag失败", e)
             pass
 
         try:
             ref_icon = frame.locator('[fieldid="bd_voucherlist|accbook_canzhaoicon"]').first
-            if await ref_icon.is_visible(timeout=3000):
+            if await ref_icon.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                 await ref_icon.click(force=True)
                 _log("点击账簿参照图标", "OK")
         except Exception as e:
@@ -159,7 +190,7 @@ class BIPQueryMixin:
             return False
 
         # 等待弹窗加载
-        await asyncio.sleep(5)
+        await asyncio.sleep(config.UI_MODAL_WAIT)
 
         # 3. 先清空已选
         clear_result = await frame.evaluate("""() => {
@@ -177,7 +208,7 @@ class BIPQueryMixin:
         }""")
         if clear_result.get('cleared'):
             _log(f"清空已选: {clear_result.get('text','')}", "OK")
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
         else:
             _log("未找到清空已选按钮")
 
@@ -188,26 +219,70 @@ class BIPQueryMixin:
             for placeholder in ["编码/名称", "搜索", "编码", "名称"]:
                 try:
                     inp = frame.locator(f'.wui-modal input[placeholder="{placeholder}"], .mdf-modal input[placeholder="{placeholder}"]').first
-                    if await inp.is_visible(timeout=2000):
+                    if await inp.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         await inp.click(force=True)
-                        await asyncio.sleep(0.3)
+                        await asyncio.sleep(config.UI_CLICK_WAIT)
                         await inp.fill("")
-                        await asyncio.sleep(0.2)
+                        await asyncio.sleep(config.UI_INPUT_WAIT)
                         await inp.fill(search_keyword)
-                        await asyncio.sleep(0.5)
+                        await asyncio.sleep(config.UI_RENDER_WAIT)
                         await inp.press("Enter")
                         _log(f"精准搜索: '{search_keyword}'", "OK")
                         search_done = True
-                        await asyncio.sleep(5)
+                        await asyncio.sleep(config.UI_MODAL_WAIT)
                         break
-                except:
+                except Exception as e:
+                    log_error("账簿搜索输入失败", e)
                     continue
         except Exception as e:
             _log(f"搜索失败: {e}", "WARN")
 
         if not search_done:
             _log("未能输入搜索关键词", "WARN")
-            await asyncio.sleep(3)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
+
+        # 4b. 检查搜索结果是否为空（"暂时没有数据"），如果是则重新打开弹窗重试
+        search_empty = await frame.evaluate("""() => {
+            const modal = document.querySelector('.wui-modal-open, .mdf-modal, .wui-modal, [class*="modal-open"]');
+            if (!modal) return false;
+            const text = modal.innerText || '';
+            return text.includes('暂时没有数据') || text.includes('暂无数据') || text.includes('没有数据');
+        }""")
+        if search_empty:
+            _log("搜索结果为空（暂时没有数据），重新打开弹窗重试...", "WARN")
+            # 关闭当前弹窗
+            await frame.keyboard.press("Escape")
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
+            # 重新点击参照图标
+            try:
+                ref_icon2 = frame.locator('[fieldid="bd_voucherlist|accbook_canzhaoicon"]').first
+                if await ref_icon2.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
+                    await ref_icon2.click(force=True)
+                    _log("重新点击参照图标", "OK")
+                    await asyncio.sleep(config.UI_MODAL_WAIT)
+                    # 重新搜索
+                    try:
+                        for placeholder in ["编码/名称", "搜索", "编码", "名称"]:
+                            try:
+                                inp2 = frame.locator(f'.wui-modal input[placeholder="{placeholder}"], .mdf-modal input[placeholder="{placeholder}"]').first
+                                if await inp2.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
+                                    await inp2.click(force=True)
+                                    await asyncio.sleep(config.UI_CLICK_WAIT)
+                                    await inp2.fill("")
+                                    await asyncio.sleep(config.UI_INPUT_WAIT)
+                                    await inp2.fill(search_keyword)
+                                    await asyncio.sleep(config.UI_RENDER_WAIT)
+                                    await inp2.press("Enter")
+                                    _log(f"重新搜索: '{search_keyword}'", "OK")
+                                    await asyncio.sleep(config.UI_MODAL_WAIT)
+                                    break
+                            except Exception as e:
+                                log_error("重新搜索输入失败", e)
+                                continue
+                    except Exception as e:
+                        _log(f"重新搜索失败: {e}", "WARN")
+            except Exception as e:
+                _log(f"重新打开弹窗失败: {e}", "WARN")
 
         # 5. 在弹窗中查找目标账簿并选中
         # 关键发现：BIP参照弹窗中checkbox的click不生效（已选仍为0）
@@ -380,9 +455,9 @@ class BIPQueryMixin:
                 return {error: 'element not found'};
             }""", {"bookFull": book_full, "bookShort": book_short})
             _log(f"双击结果: {dblclick_result}", "INFO")
-            await asyncio.sleep(2)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
-        await asyncio.sleep(2)
+        await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
         # 6. 点击"选择"按钮确认选择
         # BIP参照弹窗中"选择"按钮才是确认选择，"确定"只是关闭弹窗
@@ -433,7 +508,7 @@ class BIPQueryMixin:
         _log(f"点击确认按钮: {clicked_btn or confirm_result.get('error','?')}", "OK" if '选择' in clicked_btn else "WARN")
         if confirm_result.get('btnInfo'):
             _log(f"弹窗按钮列表: {[(b['text'], b['x'], b['y']) for b in confirm_result['btnInfo'][:15]]}", "INFO")
-        await asyncio.sleep(8)
+        await asyncio.sleep(config.UI_DOWNLOAD_SETTLE)
 
         # 7. 验证切换结果
         self._frame_cache = None
@@ -443,7 +518,7 @@ class BIPQueryMixin:
             if frame:
                 try:
                     current = frame.locator('[fieldid="bd_voucherlist|accbook_referTagList"]').first
-                    if await current.is_visible(timeout=5000):
+                    if await current.is_visible(timeout=config.UI_ELEMENT_TIMEOUT_MS):
                         cur_text = (await current.inner_text()).strip()
                         if book_full in cur_text:
                             _log(f"账簿切换成功: {label}", "OK")
@@ -454,11 +529,11 @@ class BIPQueryMixin:
                             _log(f"切换后账簿为空，等待... (尝试{verify_attempt+1}/3)", "WARN")
                 except Exception as e:
                     _log(f"验证异常: {e}", "WARN")
-            await asyncio.sleep(3)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
             self._frame_cache = None
             self._frame_cache_page = None
 
-        _log(f"账簿切换验证未通过，继续执行", "WARN")
+        _log("账簿切换验证未通过，继续执行", "WARN")
         return True
 
     # ── 核心操作：搜索凭证 ──
@@ -483,7 +558,6 @@ class BIPQueryMixin:
             await self._set_period_via_datepicker(frame, target_period)
 
         # 点击"全部"按钮（确保不使用"本期"过滤，期间过滤由API拦截器处理）
-        period_set = False
         all_period_selectors = [
             '[fieldid="bd_voucherlist|rangeperiod_out_all"]',
             'button[fieldid*="rangeperiod_out_all"]',
@@ -492,13 +566,13 @@ class BIPQueryMixin:
         for sel in all_period_selectors:
             try:
                 btn = frame.locator(sel).first
-                if await btn.is_visible(timeout=2000):
+                if await btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     await btn.click(force=True)
-                    _log(f"点击\"全部\"期间", "OK")
-                    period_set = True
-                    await asyncio.sleep(1)
+                    _log("点击\"全部\"期间", "OK")
+                    await asyncio.sleep(config.UI_SHORT_WAIT)
                     break
-            except Exception:
+            except Exception as e:
+                log_error("点击全部期间按钮失败", e)
                 continue
 
         # ── 步骤0.5: 设置每页显示5000行 ──
@@ -506,7 +580,7 @@ class BIPQueryMixin:
 
         # 隐藏浮层
         await self._hide_col_float(frame)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(config.UI_CLICK_WAIT)
 
         # ── 步骤1: 用Playwright locator填入凭证号 ──
         filled = False
@@ -522,13 +596,13 @@ class BIPQueryMixin:
         for sel in billcode_selectors:
             try:
                 inp = frame.locator(sel).first
-                if await inp.is_visible(timeout=2000):
+                if await inp.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     await inp.click(force=True)
-                    await asyncio.sleep(0.2)
+                    await asyncio.sleep(config.UI_INPUT_WAIT)
                     await inp.fill("")
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(config.UI_MICRO_WAIT)
                     await inp.fill(num_str)
-                    await asyncio.sleep(0.3)
+                    await asyncio.sleep(config.UI_CLICK_WAIT)
                     actual = await inp.input_value()
                     if actual != num_str:
                         try:
@@ -546,12 +620,14 @@ class BIPQueryMixin:
                                 }""",
                                 {"sel": sel, "id": "yonbip-fi-eglinputbi", "val": num_str},
                             )
-                        except Exception:
+                        except Exception as e:
+                            log_error("原生setter填入凭证号失败", e)
                             pass
                     _log(f"填入凭证号 {num_str} ({sel[:40]})", "OK")
                     filled = True
                     break
-            except Exception:
+            except Exception as e:
+                log_error("填入凭证号失败", e)
                 continue
 
         # 如果传入frame找不到，在所有page/frame中搜索
@@ -566,11 +642,11 @@ class BIPQueryMixin:
                     for sel in billcode_selectors:
                         try:
                             inp = f.locator(sel).first
-                            if await inp.is_visible(timeout=1000):
+                            if await inp.is_visible(timeout=config.UI_PROBE_TIMEOUT_MS):
                                 await inp.click(force=True)
-                                await asyncio.sleep(0.2)
+                                await asyncio.sleep(config.UI_INPUT_WAIT)
                                 await inp.fill("")
-                                await asyncio.sleep(0.1)
+                                await asyncio.sleep(config.UI_MICRO_WAIT)
                                 await inp.fill(num_str)
                                 _log(f"在其他frame中填入凭证号 {num_str} ({sel[:40]})", "OK")
                                 filled = True
@@ -579,7 +655,8 @@ class BIPQueryMixin:
                                 break
                             else:
                                 continue
-                        except Exception:
+                        except Exception as e:
+                            log_error("其他frame填入凭证号失败", e)
                             continue
                     if filled:
                         break
@@ -590,7 +667,7 @@ class BIPQueryMixin:
             _log("未找到凭证号输入框", "ERROR")
             return False
 
-        await asyncio.sleep(1)
+        await asyncio.sleep(config.UI_SHORT_WAIT)
 
         # ── 步骤2: 触发搜索 ──
         await self._hide_col_float(frame)
@@ -598,7 +675,7 @@ class BIPQueryMixin:
         clicked = False
         try:
             billcode_inp = frame.locator('[fieldid="bd_voucherlist|billcode"]').first
-            if await billcode_inp.is_visible(timeout=2000):
+            if await billcode_inp.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                 await billcode_inp.press("Enter")
                 _log("按Enter搜索", "OK")
                 clicked = True
@@ -610,7 +687,8 @@ class BIPQueryMixin:
                 await frame.keyboard.press("Enter")
                 _log("按frame Enter搜索", "OK")
                 clicked = True
-            except Exception:
+            except Exception as e:
+                log_error("frame Enter搜索失败", e)
                 pass
 
         if not clicked:
@@ -618,11 +696,12 @@ class BIPQueryMixin:
                 try:
                     btn = frame.locator(sel).first
                     if await btn.count() > 0:
-                        await btn.click(force=True, timeout=5000)
+                        await btn.click(force=True, timeout=config.UI_ELEMENT_TIMEOUT_MS)
                         _log(f"点击搜索 ({sel[:30]}...)", "OK")
                         clicked = True
                         break
-                except Exception:
+                except Exception as e:
+                    log_error("点击搜索按钮失败", e)
                     continue
 
         if not clicked:
@@ -638,11 +717,12 @@ class BIPQueryMixin:
                 if result:
                     _log(f"JS点击搜索: {result}", "OK")
                     clicked = True
-            except Exception:
+            except Exception as e:
+                log_error("JS点击搜索失败", e)
                 pass
 
         # 等待搜索结果
-        await asyncio.sleep(3)
+        await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
         # 验证搜索结果行数
         try:
@@ -657,12 +737,13 @@ class BIPQueryMixin:
                 return dataCbs || Math.max(0, cbs.length - 1);
             }""")
             if row_count == 1:
-                _log(f"搜索精确命中1行 ✅ (精确期间生效)", "OK")
+                _log("搜索精确命中1行 ✅ (精确期间生效)", "OK")
             elif row_count > 1:
                 _log(f"搜索返回 {row_count} 行 (精确期间可能未生效，将逐行尝试)", "WARN")
             else:
-                _log(f"搜索无结果 (0行)", "WARN")
-        except Exception:
+                _log("搜索无结果 (0行)", "WARN")
+        except Exception as e:
+            log_error("验证搜索结果行数失败", e)
             pass
 
         return clicked
@@ -847,7 +928,7 @@ class BIPQueryMixin:
 
             if set_result and set_result.get('set'):
                 _log(f"✅ 分页设置为: {set_result.get('text', set_result.get('value'))}", "OK")
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
                 return True
             else:
                 _log(f"分页设置结果: {set_result}", "WARN")
@@ -914,13 +995,14 @@ class BIPQueryMixin:
                         _log(f"搜索API拦截异常: {e}", "WARN")
                         try:
                             await route.continue_()
-                        except Exception:
+                        except Exception as e:
+                            log_error("搜索API路由继续失败", e)
                             pass
 
                 await self.context.route("**/mdf-node/uniform/bill/list**", _intercept_search)
                 self._search_route_handler = _intercept_search
                 self._search_interceptor_registered = True
-                _log(f"✅ 搜索API期间拦截器已注册(route模式)", "OK")
+                _log("✅ 搜索API期间拦截器已注册(route模式)", "OK")
             except Exception as e:
                 _log(f"注册搜索API拦截器失败: {e}", "WARN")
 

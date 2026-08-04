@@ -112,13 +112,19 @@ def to_float(val, default: float = 0.0) -> float:
         if val is None:
             return default
         if isinstance(val, (int, float)):
-            return float(val)
-        
-        s = (str(val)
-             .replace(",", "").replace("，", "")
-             .replace("￥", "").replace("¥", "")
-             .replace("元", "").strip())
-        return float(s) if s else default
+            result = float(val)
+        else:
+            s = (str(val)
+                 .replace(",", "").replace("，", "")
+                 .replace("￥", "").replace("¥", "")
+                 .replace("元", "").strip())
+            if not s or s.lower() == "nan":
+                return default
+            result = float(s)
+        # NaN/Inf 视为无效
+        if result != result or result in (float("inf"), float("-inf")):
+            return default
+        return result
     except (ValueError, TypeError):
         return default
 
@@ -133,7 +139,7 @@ def safe_filename(name: str, max_len: int = 30) -> str:
     Returns:
         安全的文件名
     """
-    name = re.sub(r'[\\/:*?"<>|]', '_', name)
+    name = re.sub(r'[\\/:*?"<>|]', '_', name).strip()
     return name[:max_len] if len(name) > max_len else name
 
 

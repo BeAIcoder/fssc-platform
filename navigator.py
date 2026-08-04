@@ -15,7 +15,11 @@ from auth import AuthManager
 from logger import log_operation, log_error, log_audit
 from page_utils import safe_click, recover_from_error
 from selectors import SELECTORS
-from config import PORTAL_URL, FSSC_BASE_URL
+import config
+
+# 兼容直接引用
+PORTAL_URL = config.PORTAL_URL
+FSSC_BASE_URL = config.FSSC_BASE_URL
 
 
 class Navigator:
@@ -46,21 +50,55 @@ class Navigator:
             # 确保当前在门户首页（已登录状态）
             if "门户域名" not in page.url:
                 await page.goto(f"{PORTAL_URL}/portal/index.jsp", wait_until="domcontentloaded")
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
 
-            # 通过门户 SSO 接口获取 FSSC token
+            # 通过门户 SSO 接口获取 FSSC token（带重试）
             token_url = f"{PORTAL_URL}/portal/home/cwToken.htm"
-            response = await page.request.post(
-                token_url,
-                form={"ip": "财务平台域名"},
-            )
-            token_data = await response.json()
-            log_operation("获取FSSC token", str(token_data))
+            token_data = None
+            for attempt in range(3):
+                if attempt > 0:
+                    log_operation("获取FSSC token", f"重试 {attempt+1}/3")
+                    await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
+                response = await page.request.post(
+                    token_url,
+                    form={"ip": FSSC_BASE_URL.replace("http://", "").replace("https://", "")},
+                )
+                token_data = await response.json()
+                log_operation("获取FSSC token", str(token_data))
+                if token_data.get("success") and token_data.get("data"):
+                    break
 
-            if not token_data.get("success"):
-                error_msg = token_data.get("errorMsg", "未知错误")
+            if not token_data or not token_data.get("success"):
+                error_msg = token_data.get("errorMsg", "未知错误") if token_data else "无响应"
                 log_error("获取FSSC token失败", error_msg)
                 await self._bm.take_screenshot("fssc_token_failed")
+
+                # 回退: 直接访问 FSSC 登录页（使用 FSSC 凭据直接登录）
+                log_operation("回退方案", "直接访问 FSSC 登录页")
+                fssc_login_url = f"{FSSC_BASE_URL}/login"
+                await page.goto(fssc_login_url, wait_until="domcontentloaded")
+                await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
+
+                # 检查是否已在 FSSC 页面（可能 session 仍有效）
+                if "fssc" in page.url.lower() or "财务共享" in await page.title():
+                    log_operation("FSSC直接访问", "成功（session有效）")
+                    return True
+
+                # 尝试用 FSSC 凭据直接登录
+                try:
+                    from config import USERNAME, PASSWORD
+                    await page.fill('input[name="username"]', USERNAME)
+                    await page.fill('input[name="password"]', PASSWORD)
+                    # 点击登录按钮
+                    login_btn = page.locator('button:has-text("登录"), input[type="submit"], #dologin').first
+                    if await login_btn.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
+                        await login_btn.click()
+                        await asyncio.sleep(config.UI_MODAL_WAIT)
+                        log_operation("FSSC直接登录", "已提交")
+                        return True
+                except Exception as e:
+                    log_error("FSSC直接登录失败", str(e))
+
                 return False
 
             token = token_data.get("data")
@@ -75,10 +113,10 @@ class Navigator:
 
             # 等待页面加载
             try:
-                await page.wait_for_load_state("domcontentloaded", timeout=20000)
+                await page.wait_for_load_state("domcontentloaded", timeout=config.UI_LOAD_TIMEOUT_MS)
             except PlaywrightTimeout:
                 pass
-            await asyncio.sleep(2)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
             # 如果 token 登录失败，回退到直接 FSSC 登录
             if "login" in page.url.lower():
@@ -127,7 +165,7 @@ class Navigator:
                 return False
 
             # 等待子菜单展开
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
 
             return True
 
@@ -164,14 +202,14 @@ class Navigator:
 
             # 等待页面加载
             try:
-                await page.wait_for_load_state("domcontentloaded", timeout=15000)
+                await page.wait_for_load_state("domcontentloaded", timeout=config.UI_SCREENSHOT_TIMEOUT_MS)
             except PlaywrightTimeout:
                 pass
 
             # 主内容在 Iframe 中加载，需要等待 Iframe 出现
             try:
                 iframe = page.locator(SELECTORS["NAVIGATION"]["iframe"][0]).first
-                if await iframe.is_visible(timeout=10000):
+                if await iframe.is_visible(timeout=config.DEFAULT_TIMEOUT_MS):
                     log_operation("检测到内容Iframe", "主内容区域在Iframe中加载")
             except PlaywrightTimeout:
                 log_operation("未检测到Iframe", "可能内容直接加载在页面中")

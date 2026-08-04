@@ -13,7 +13,8 @@ import traceback
 from pathlib import Path
 from typing import Optional
 
-import fitz  # re-exported for test patching compatibility (was module-level before refactor)
+import fitz
+fitz = fitz  # re-exported for test patching compatibility
 
 from playwright.async_api import (
     Page,
@@ -32,6 +33,7 @@ from bip_printer.utils import (
     verify_pdf_content as _verify_pdf_content,
     log as _log,
 )
+from logger import log_error, log_console
 
 # 从子模块导入功能函数
 from bip_printer.printing_extract import (
@@ -50,8 +52,8 @@ from bip_printer.printing_batch import (
 # ── 向后兼容：测试通过 patch.object(printing_mod, ...) 打桩 ──
 # 这些名称在重构前是 printing.py 的模块级属性，现在已移至子模块。
 # 为保持测试兼容性，在此重新暴露为模块级属性。
-from bip_printer.printing_batch import PDF_DIR  # noqa: F811
-from bip_printer.utils import verify_pdf_content as _verify_pdf_content  # noqa: F811 (already imported above, re-affirm for patch target)
+from bip_printer.printing_batch import PDF_DIR
+_verify_pdf_content = _verify_pdf_content  # re-affirm for patch target
 
 OUTPUT_DIR = config.OUTPUT_DIR
 MATCH_FILE = config.V2_MATCH_FILE
@@ -153,10 +155,12 @@ class BIPPrintingMixin:
                     _log(f"拦截PDF: {len(body)} bytes (type={content_type[:40]})", "OK")
                     pdf_captured.set()
                 await route.fulfill(response=response, body=body)
-            except Exception:
+            except Exception as e:
+                _log(f"PDF拦截异常: {e}", "WARN")
                 try:
                     await route.continue_()
-                except Exception:
+                except Exception as e:
+                    log_error("PDF路由继续失败", e)
                     pass
 
         # 注册多个PDF URL模式（BIP可能走不同的PDF生成路径）
@@ -193,20 +197,20 @@ class BIPPrintingMixin:
                 if row_checked:
                     _log("逐行勾选成功", "OK")
                     select_ok = True
-            except Exception:
-                pass
+            except Exception as e:
+                _log(f"逐行勾选异常: {e}", "WARN")
         if not select_ok:
             _log("勾选失败，尝试继续打印（可能只有1行且已默认选中）...", "WARN")
 
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(config.UI_RENDER_WAIT)
 
         # ── 步骤2.5: 关闭可能遮挡打印按钮的弹窗/浮层 ──
         await self._hide_col_float(frame)
         await self._close_all_popups(page)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(config.UI_CLICK_WAIT)
 
         # ── 步骤2.6: 等待BIP内部状态更新（勾选后需要时间让打印按按钮变为可用）──
-        await asyncio.sleep(2)
+        await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
         # ── 步骤3: 点击打印（多策略+确认对话框处理） ──
         print_btn_clicked = False
@@ -233,8 +237,8 @@ class BIPPrintingMixin:
             if btn_state:
                 _log(f"打印按钮: found={btn_state.get('found')}, disabled={btn_state.get('disabled')}, "
                      f"visible={btn_state.get('visible')}, pos=({btn_state.get('x',0)},{btn_state.get('y',0)})", "INFO")
-        except Exception:
-            pass
+        except Exception as e:
+            _log(f"打印按钮状态检查异常: {e}", "WARN")
 
         # 策略1: JS dispatchEvent直接触发（最可靠，绕过所有遮挡）
         try:
@@ -261,11 +265,12 @@ class BIPPrintingMixin:
                 try:
                     btn = frame.locator(sel).first
                     if await btn.count() > 0:
-                        await btn.click(force=True, timeout=5000)
-                        _log(f"Playwright点击打印", "OK")
+                        await btn.click(force=True, timeout=config.UI_ELEMENT_TIMEOUT_MS)
+                        _log("Playwright点击打印", "OK")
                         print_btn_clicked = True
                         break
-                except Exception:
+                except Exception as e:
+                    log_error("Playwright点击打印失败", e)
                     continue
 
         # 策略3: 备用选择器
@@ -274,11 +279,12 @@ class BIPPrintingMixin:
                         'button:has-text("打印")', '.wui-button:has-text("打印")']:
                 try:
                     btn = frame.locator(sel).first
-                    if await btn.is_visible(timeout=2000):
+                    if await btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         await btn.click(force=True)
                         print_btn_clicked = True
                         break
-                except Exception:
+                except Exception as e:
+                    log_error("备用选择器点击打印失败", e)
                     continue
         if not print_btn_clicked:
             _log("未找到打印按钮", "ERROR")
@@ -286,13 +292,14 @@ class BIPPrintingMixin:
                 for pattern in pdf_route_patterns:
                     try:
                         await self.context.unroute(pattern)
-                    except Exception:
+                    except Exception as e:
+                        log_error("取消PDF拦截失败", e)
                         pass
             return False
 
         # 点击打印后，在所有frame中检查并处理可能的确认对话框
         # BIP可能在任意frame中弹出"已打印N次，是否继续"等确认框
-        await asyncio.sleep(2)  # 缩短：原5s→2s，BIP打印对话框通常1-2s出现
+        await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)  # 缩短：原5s→2s，BIP打印对话框通常1-2s出现
         dialog_found = False
         for pg in self.context.pages:
             if "about:blank" in (pg.url or "") or "cas/login" in (pg.url or ""):
@@ -317,9 +324,10 @@ class BIPPrintingMixin:
                     if dialog_handled and dialog_handled.get("clicked"):
                         _log(f"处理打印确认对话框: {dialog_handled['text']}", "OK")
                         dialog_found = True
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                         break
-                except Exception:
+                except Exception as e:
+                    _log(f"对话框处理异常: {e}", "WARN")
                     continue
             if dialog_found:
                 break
@@ -336,12 +344,13 @@ class BIPPrintingMixin:
         for pg in self.context.pages:
             try:
                 pg.on("request", _on_print_request)
-            except Exception:
+            except Exception as e:
+                log_error("注册请求监听失败", e)
                 pass
 
         preview_page = None
         for wait in range(20):
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
             for pg in self.context.pages:
                 if "getPreview" in (pg.url or "") or "printdesign" in (pg.url or ""):
                     preview_page = pg
@@ -356,7 +365,7 @@ class BIPPrintingMixin:
                     _log("3s内无打印请求，快速重试...", "WARN")
                 # 关闭弹窗+处理确认对话框
                 await self._close_all_popups(page)
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(config.UI_CLICK_WAIT)
                 try:
                     dialog_handled = await frame.evaluate("""() => {
                         const btns = document.querySelectorAll('button, .wui-button, [role="button"], a.wui-btn');
@@ -371,17 +380,19 @@ class BIPPrintingMixin:
                     }""")
                     if dialog_handled and dialog_handled.get("clicked"):
                         _log(f"处理确认对话框: {dialog_handled['text']}", "OK")
-                except Exception:
+                except Exception as e:
+                    log_error("重试处理确认对话框失败", e)
                     pass
                 # 用Playwright重试点击
                 for sel in PRINT_SELECTORS:
                     try:
                         btn = frame.locator(sel).first
                         if await btn.count() > 0:
-                            await btn.click(force=True, timeout=3000)
+                            await btn.click(force=True, timeout=config.UI_CLICK_TIMEOUT_MS)
                             _log("Playwright重试点击打印", "OK")
                             break
-                    except Exception:
+                    except Exception as e:
+                        log_error("Playwright重试点击失败", e)
                         continue
             # 8s后再次JS重试
             if wait == 8:
@@ -391,7 +402,8 @@ class BIPPrintingMixin:
                         const btn = document.querySelector('[fieldid="bd_voucherlist|AcPrintOp_btn"]');
                         if (btn) btn.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
                     }""")
-                except Exception:
+                except Exception as e:
+                    log_error("JS重试点击打印失败", e)
                     pass
             # 15s后最终重试：关闭残留tab + 清空checkbox + 重新勾选 + 重新点击打印
             if wait == 15 and not preview_page:
@@ -402,17 +414,19 @@ class BIPPrintingMixin:
                         if pg != page and ("getPreview" in (pg.url or "") or "printdesign" in (pg.url or "")):
                             await pg.close()
                             _log("关闭残留预览tab", "OK")
-                except Exception:
+                except Exception as e:
+                    log_error("关闭残留预览tab失败", e)
                     pass
                 try:
                     # 清空checkbox再重新勾选
                     header_cb = frame.locator('[fieldid="bd_voucherlist|checkbox|header_checkbox"]').first
                     if await header_cb.count() > 0:
-                        await header_cb.click(force=True, timeout=2000)
-                        await asyncio.sleep(0.5)
-                        await header_cb.click(force=True, timeout=2000)
-                        await asyncio.sleep(0.5)
-                except Exception:
+                        await header_cb.click(force=True, timeout=config.UI_QUICK_TIMEOUT_MS)
+                        await asyncio.sleep(config.UI_RENDER_WAIT)
+                        await header_cb.click(force=True, timeout=config.UI_QUICK_TIMEOUT_MS)
+                        await asyncio.sleep(config.UI_RENDER_WAIT)
+                except Exception as e:
+                    log_error("重新勾选checkbox失败", e)
                     pass
                 try:
                     await frame.evaluate("""() => {
@@ -420,7 +434,8 @@ class BIPPrintingMixin:
                         if (btn) { btn.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true})); return true; }
                         return false;
                     }""")
-                except Exception:
+                except Exception as e:
+                    log_error("最终重试点击打印失败", e)
                     pass
 
         try:
@@ -448,7 +463,8 @@ class BIPPrintingMixin:
                             await asyncio.wait_for(pdf_captured.wait(), timeout=30)
                         except asyncio.TimeoutError:
                             pass
-                except Exception:
+                except Exception as e:
+                    log_error("预览页点击下载失败", e)
                     pass
             # 尝试从预览页面直接获取PDF
             if preview_page:
@@ -486,13 +502,15 @@ class BIPPrintingMixin:
 
                 try:
                     await preview_page.close()
-                except Exception:
+                except Exception as e:
+                    log_error("关闭预览页面失败", e)
                     pass
             if route_registered:
                 for pattern in pdf_route_patterns:
                     try:
                         await self.context.unroute(pattern)
-                    except Exception:
+                    except Exception as e:
+                        log_error("取消PDF拦截失败", e)
                         pass
             if not captured_pdf_bytes_holder:
                 return False
@@ -529,14 +547,15 @@ class BIPPrintingMixin:
                         expected_book_short=voucher.book_short if voucher else "",
                     )
                     if verify["valid"]:
-                        _log(f"✅ 降级PDF 3D验证通过", "OK")
+                        _log("✅ 降级PDF 3D验证通过", "OK")
                         saved = True
                     else:
                         _log(f"降级PDF 3D验证失败: {verify['error']}", "ERROR")
                         debug_path = PDF_DIR / f"{save_name}_mismatch.pdf"
                         try:
                             pdf_path.rename(debug_path)
-                        except Exception:
+                        except Exception as e:
+                            log_error("重命名不匹配PDF失败", e)
                             pass
                         saved = False
             else:
@@ -548,13 +567,15 @@ class BIPPrintingMixin:
         if preview_page:
             try:
                 await preview_page.close()
-            except Exception:
+            except Exception as e:
+                log_error("关闭预览页面失败", e)
                 pass
         if route_registered:
             for pattern in pdf_route_patterns:
                 try:
                     await self.context.unroute(pattern)
-                except Exception:
+                except Exception as e:
+                    log_error("取消PDF拦截失败", e)
                     pass
 
         if not saved:
@@ -585,7 +606,8 @@ class BIPPrintingMixin:
                         try:
                             check_path.rename(pdf_path)
                             _log(f"重命名: {check_path.name} → {pdf_path.name}", "OK")
-                        except Exception:
+                        except Exception as e:
+                            log_error("重命名凭证PDF失败", e)
                             pass
                     _log(f"已存在(期间+凭证号+账簿全部正确): {pdf_path.name}", "SKIP")
                     return True
@@ -593,7 +615,7 @@ class BIPPrintingMixin:
                     _log(f"已存在但内容不匹配: {verify['error']}, 重新打印", "WARN")
                     check_path.unlink()
                 else:
-                    _log(f"已存在但内容为空查询页，重新打印", "WARN")
+                    _log("已存在但内容为空查询页，重新打印", "WARN")
                     check_path.unlink()
 
         print(f"\n{'─' * 70}")
@@ -608,36 +630,37 @@ class BIPPrintingMixin:
             frame, page = await self.get_voucher_frame()
             if not frame or not page:
                 _log("未找到凭证查询页面", "ERROR")
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
                 continue
 
             # 清空凭证号输入框（避免残留上一次搜索的值）
             try:
                 billcode_inp = frame.locator('[fieldid="bd_voucherlist|billcode"]').first
-                if await billcode_inp.is_visible(timeout=2000):
+                if await billcode_inp.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     await billcode_inp.click(force=True)
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(config.UI_MICRO_WAIT)
                     # 三击全选然后删除
                     await billcode_inp.click(click_count=3)
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(config.UI_MICRO_WAIT)
                     await billcode_inp.press("Backspace")
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(config.UI_MICRO_WAIT)
                     # 确认清空
                     current_val = await billcode_inp.input_value()
                     if current_val:
                         await billcode_inp.fill("")
                         _log(f"清空凭证号输入框(残留: '{current_val}')", "INFO")
-            except Exception:
+            except Exception as e:
+                log_error("清空凭证号输入框失败", e)
                 pass
 
             # 搜索凭证（传入目标期间，优先设置具体期间再搜索）
             if not await self.search_voucher(frame, voucher.voucher_no, target_period=voucher.period):
                 _log("搜索凭证失败", "ERROR")
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
                 continue
 
             # 检查搜索结果是否有数据
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
             try:
                 # 检查checkbox数量来判断搜索结果
                 cb_count = await frame.evaluate("""() => {
@@ -648,14 +671,15 @@ class BIPPrintingMixin:
                     _log(f"搜索无结果 (0行, 尝试 {attempt+1}/3)", "WARN")
                     if attempt < 2:
                         await self._close_all_popups(page)
-                        await asyncio.sleep(5)
+                        await asyncio.sleep(config.UI_MODAL_WAIT)
                         continue
                     else:
                         _log("搜索3次均无结果，跳过此凭证", "ERROR")
                         return False
                 else:
                     _log(f"搜索返回 {cb_count} 行", "OK")
-            except Exception:
+            except Exception as e:
+                log_error("检查搜索结果行数失败", e)
                 pass
 
             # 打印凭证（全选→打印→从多页PDF提取目标页）
@@ -663,7 +687,7 @@ class BIPPrintingMixin:
 
             # 关闭弹窗，为下一次搜索做准备
             await self._close_all_popups(page)
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
 
             return result
 
@@ -733,7 +757,7 @@ class BIPPrintingMixin:
             # 统计
             print(f"\n{'=' * 70}")
             mode_str = " [测试模式: 每个账簿1条]" if test_one else ""
-            print(f"[3/5] 开始打印凭证 (共 {len(vouchers)} 个){mode_str}")
+            log_console(f"[3/5] 开始打印凭证 (共 {len(vouchers)} 个){mode_str}", "BIP打印")
             for book_key in book_period_groups:
                 periods = book_period_groups[book_key]
                 total_in_book = sum(len(v_list) for v_list in periods.values())
@@ -772,7 +796,7 @@ class BIPPrintingMixin:
                             if book_ok:
                                 current_book = book_key
                                 # 切换账簿后等待页面重新加载
-                                await asyncio.sleep(5)
+                                await asyncio.sleep(config.UI_MODAL_WAIT)
                                 self._frame_cache = None
                                 self._frame_cache_page = None
                                 frame, page = await self.get_voucher_frame()
@@ -791,7 +815,7 @@ class BIPPrintingMixin:
                                 if frame:
                                     try:
                                         tag = frame.locator('[fieldid="bd_voucherlist|accbook_referTagList"]').first
-                                        if await tag.is_visible(timeout=5000):
+                                        if await tag.is_visible(timeout=config.UI_ELEMENT_TIMEOUT_MS):
                                             tag_text = (await tag.inner_text()).strip()
                                             if book_full not in tag_text and tag_text:
                                                 _log(f"账簿切换可能未生效: 显示'{tag_text[:30]}', 期望'{book_full[:20]}'", "WARN")
@@ -799,13 +823,13 @@ class BIPPrintingMixin:
                                                 _log("尝试再次切换账簿...")
                                                 book_ok2 = await self.select_account_book(frame, book_full, book_key)
                                                 if book_ok2:
-                                                    await asyncio.sleep(5)
+                                                    await asyncio.sleep(config.UI_MODAL_WAIT)
                                                     self._frame_cache = None
                                                     self._frame_cache_page = None
                                                     frame, page = await self.get_voucher_frame()
                                             elif not tag_text:
                                                 _log("账簿tag为空，等待页面加载...", "WARN")
-                                                await asyncio.sleep(5)
+                                                await asyncio.sleep(config.UI_MODAL_WAIT)
                                                 self._frame_cache = None
                                                 self._frame_cache_page = None
                                                 frame, page = await self.get_voucher_frame()
@@ -872,11 +896,11 @@ class BIPPrintingMixin:
                                 results["failed"] += 1
                                 if test_one:
                                     test_one_done = True
-                            await asyncio.sleep(1)
+                            await asyncio.sleep(config.UI_SHORT_WAIT)
 
             # 7. 输出统计
             print(f"\n{'=' * 70}")
-            print(f"[4/5] 打印完成统计")
+            print("[4/5] 打印完成统计")
             print(f"{'=' * 70}")
             print(f"  成功: {results['success']}")
             print(f"  失败: {results['failed']}")
@@ -886,7 +910,7 @@ class BIPPrintingMixin:
             print(f"{'=' * 70}")
 
             # 8. 打印完成后短暂等待供检查
-            print(f"\n[5/5] 打印完成，浏览器保持打开{BATCH_PRINT_WAIT_S}秒供检查...")
+            log_console(f"\n[5/5] 打印完成，浏览器保持打开{BATCH_PRINT_WAIT_S}秒供检查...", "BIP打印")
             try:
                 await asyncio.sleep(BATCH_PRINT_WAIT_S)
             except asyncio.CancelledError:

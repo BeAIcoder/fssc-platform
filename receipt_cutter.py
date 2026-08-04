@@ -27,7 +27,6 @@
 
 import os
 import re
-import sys
 import argparse
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple, Callable
@@ -36,6 +35,10 @@ from dataclasses import dataclass
 import fitz  # PyMuPDF
 
 from utils.text_utils import normalize_company_name
+from utils.ledger_utils import to_float
+from logger import log_console
+
+_LOG_OP = "回单切分"
 
 
 # ───────────────────────────── 常量 ─────────────────────────────
@@ -235,7 +238,7 @@ class ReceiptCutter:
         if self.doc is None:
             self.doc = fitz.open(self.pdf_path)
 
-    def close(self):
+    def close(self) -> None:
         if self.doc:
             self.doc.close()
             self.doc = None
@@ -318,7 +321,7 @@ class ReceiptCutter:
         # 金额
         m = re.search(r'金额[：:]\s*(?:CNY|USD|HKD)?\s*([\d,]+\.?\d{0,2})', text)
         if m:
-            result['amount'] = float(m.group(1).replace(',', ''))
+            result['amount'] = to_float(m.group(1))
             result['amount_raw'] = m.group(0)
 
         # 日期
@@ -536,7 +539,7 @@ class ReceiptCutter:
         if not m:
             m = re.search(r'(?:金额|合计).*?￥\s*([\d,]+\.?\d{0,2})', text, re.DOTALL)
         if m:
-            result['amount'] = float(m.group(1).replace(',', ''))
+            result['amount'] = to_float(m.group(1))
             result['amount_raw'] = m.group(0)
 
         # ── 日期提取：从流水号后面的 年/月/日 行 ──
@@ -614,7 +617,7 @@ class ReceiptCutter:
             # 从小写合计金额提取
             m = re.search(r'小写[（(]合计[）)]金额[：:]\s*￥\s*([\d,]+\.?\d{0,2})', text)
             if m:
-                result['amount'] = float(m.group(1).replace(',', ''))
+                result['amount'] = to_float(m.group(1))
                 result['amount_raw'] = m.group(0)
             result['receipt_no'] = result.get('receipt_no', '') or '税款凭证'
             return result
@@ -627,7 +630,6 @@ class ReceiptCutter:
 
         if yt_account_found:
             # 找出示例账号所在位置：在"全称"块之前还是之后
-            yt_pos = text.find(yt_account_found)
 
             if len(names_clean) >= 2:
                 # 第1个全称通常对应第1组账号（在"付款人"区块），第2个全称对应"收款人"区块
@@ -783,7 +785,7 @@ class ReceiptCutter:
 
     # ── 裁剪保存 ──
 
-    def cut_and_save(self, slice_obj: ReceiptSlice, output_path: str, margin: float = 5.0):
+    def cut_and_save(self, slice_obj: ReceiptSlice, output_path: str, margin: float = 5.0) -> str:
         """将单笔回单裁剪保存为独立PDF"""
         self._open()
         page = self.doc[slice_obj.page_idx]
@@ -815,7 +817,7 @@ class ReceiptCutter:
         new_doc.close()
         return output_path
 
-    def preview(self, slice_obj: ReceiptSlice, png_path: str, zoom: float = 2.0):
+    def preview(self, slice_obj: ReceiptSlice, png_path: str, zoom: float = 2.0) -> str:
         """生成预览PNG"""
         self._open()
         page = self.doc[slice_obj.page_idx]
@@ -881,7 +883,7 @@ def cut_receipt_by_amount(
                 on_skip(s, f"金额不匹配 (¥{s.amount:,.2f} ≠ ¥{target_amount:,.2f})")
 
     if not matched:
-        print(f"⚠️ {os.path.basename(pdf_path)}: 未找到金额 ¥{target_amount:,.2f} 的回单")
+        log_console(f"⚠️ {os.path.basename(pdf_path)}: 未找到金额 ¥{target_amount:,.2f} 的回单", _LOG_OP)
 
     cutter.close()
     return results
@@ -915,10 +917,10 @@ def batch_cut_receipts(
                 break
 
         if target is None:
-            print(f"⏭️ 跳过 {basename}: 未找到对应的目标金额")
+            log_console(f"⏭️ 跳过 {basename}: 未找到对应的目标金额", _LOG_OP)
             continue
 
-        print(f"\n📄 处理: {basename}")
+        log_console(f"\n📄 处理: {basename}", _LOG_OP)
         print(f"   目标金额: ¥{target:,.2f}")
 
         out_list = cut_receipt_by_amount(pdf_path, target, output_dir, tolerance)
@@ -943,7 +945,7 @@ def parse_amounts(text: str) -> List[float]:
     return amounts
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         description="银行回单精准切分工具 - 从多笔回单PDF中提取匹配金额的单笔回单",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1026,12 +1028,12 @@ def main():
 
         if not matched_any:
             total_skipped += 1
-            print(f"   ❌ 未匹配任何金额")
+            log_console("   ❌ 未匹配任何金额", _LOG_OP)
 
         cutter.close()
 
     print(f"\n{'='*60}")
-    print(f"✅ 处理完成: 保存 {total_saved} 笔，跳过 {total_skipped} 个文件")
+    log_console(f"✅ 处理完成: 保存 {total_saved} 笔，跳过 {total_skipped} 个文件", _LOG_OP)
     print(f"📁 输出目录: {os.path.abspath(args.output)}")
 
 

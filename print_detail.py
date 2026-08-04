@@ -10,6 +10,7 @@ from playwright.async_api import Page, Frame
 
 from browser_manager import BrowserManager
 from config import FSSC_BASE_URL
+import config
 from logger import log_operation, log_error, log_audit
 from selectors import SELECTORS
 
@@ -35,15 +36,16 @@ class DetailPageHandler:
                 iframes = await page.locator(SELECTORS["COMMON"]["iframe"][0]).all()
                 for iframe_element in iframes:
                     try:
-                        if await iframe_element.is_visible(timeout=2000):
+                        if await iframe_element.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                             frame = await iframe_element.content_frame()
                             if frame:
                                 return frame
-                    except Exception:
+                    except Exception as e:
+                        log_error("获取Iframe内容失败", e)
                         continue
             except Exception as e:
                 log_error("DetailPageHandler 获取Iframe内容失败", e)
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(config.UI_RENDER_WAIT)
         return page
 
     async def open_detail_by_record(self, record: dict) -> tuple[Optional[Frame], str]:
@@ -136,11 +138,11 @@ class DetailPageHandler:
                 except Exception as e:
                     if "detached" in str(e).lower() and attempt < 2:
                         log_operation("重试打开工单详情", f"第 {attempt + 2} 次尝试 (Frame detached)")
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                         continue
                     raise
 
-            await asyncio.sleep(3)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
             detail_frame = await self._find_detail_frame(document_no)
             if detail_frame:
@@ -182,7 +184,8 @@ class DetailPageHandler:
                         if document_no in text:
                             log_operation("定位详情Iframe", f"索引: {i}, URL: {f.url}")
                             return f
-                    except Exception:
+                    except Exception as e:
+                        log_error("检查详情Iframe失败", e)
                         continue
             except Exception as e:
                 log_error("查找详情Iframe异常", e)
@@ -190,7 +193,7 @@ class DetailPageHandler:
             # 未找到详情页 iframe，等待后重试
             if attempt < 3:
                 log_operation("等待详情页Iframe加载", f"第 {attempt + 1} 次未找到，重试")
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
 
         return None
 
@@ -226,8 +229,8 @@ class DetailPageHandler:
             print_page = await context.new_page()
             try:
                 await print_page.goto(print_url, wait_until="domcontentloaded")
-                await asyncio.sleep(3)
-                await print_page.wait_for_load_state("networkidle", timeout=30000)
+                await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
+                await print_page.wait_for_load_state("networkidle", timeout=config.DEFAULT_TIMEOUT_MS)
 
                 Path(save_path).parent.mkdir(parents=True, exist_ok=True)
                 await print_page.pdf(path=save_path, format="A4")
@@ -256,17 +259,18 @@ class DetailPageHandler:
             for selector in close_selectors:
                 try:
                     btn = page.locator(selector).first
-                    if await btn.is_visible(timeout=2000):
+                    if await btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         await btn.click()
                         log_operation("关闭详情页成功", f"选择器: {selector}")
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                         return True
-                except Exception:
+                except Exception as e:
+                    log_error("点击关闭按钮失败", e)
                     continue
 
             # 回退：按 Escape
             await page.keyboard.press("Escape")
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
             return True
 
         except Exception as e:

@@ -101,16 +101,19 @@ class TestLoadAndFilter:
     """测试 CombinedLedgerGenerator.load_and_filter"""
 
     def test_filters_by_source(self, tmp_path):
-        """只保留目标业务来源"""
+        """只保留目标业务来源（含差旅报销单）"""
         raw = tmp_path / "raw.json"
         raw.write_text(json.dumps([
             {"business_source": "合同付款单", "status": "已入账", "actual_payment_date": "2026-03-01"},
             {"business_source": "差旅报销单", "status": "已入账", "actual_payment_date": "2026-03-01"},
+            {"business_source": "其他单据", "status": "已入账", "actual_payment_date": "2026-03-01"},
         ]), encoding="utf-8")
         gen = CombinedLedgerGenerator(output_dir=tmp_path)
         result = gen.load_and_filter(raw)
-        assert len(result) == 1
+        # 差旅报销单现在是目标来源，应保留
+        assert len(result) == 2
         assert result[0]["business_source"] == "合同付款单"
+        assert result[1]["business_source"] == "差旅报销单"
 
     def test_filters_by_status(self):
         """只保留已入账记录"""

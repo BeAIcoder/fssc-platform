@@ -13,6 +13,7 @@ import logging as _logging
 import re
 from pathlib import Path
 from typing import List
+from utils.pdf_utils import extract_text_from_page
 
 from bip_printer.models import VoucherRecord, BOOK_SHORT_MAP
 
@@ -59,11 +60,10 @@ def verify_pdf_content(
     }
 
     try:
-        import fitz as _fitz
-        doc = _fitz.open(str(pdf_path))
+        doc = open_pdf(pdf_path)
         all_text = ""
         for pi in range(doc.page_count):
-            all_text += doc[pi].get_text() + "\n"
+            all_text += extract_text_from_page(doc, pi) + "\n"
         doc.close()
     except Exception as e:
         result["error"] = f"读取PDF失败: {e}"

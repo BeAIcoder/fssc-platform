@@ -14,6 +14,7 @@ from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
 from browser_manager import BrowserManager
 from logger import log_operation, log_error, log_audit
 from selectors import SELECTORS
+import config
 
 
 # 表格列名映射：页面显示名 -> 内部字段名
@@ -109,17 +110,18 @@ class DataExtractor:
                 iframes = await page.locator(SELECTORS["COMMON"]["iframe"][0]).all()
                 for iframe_element in iframes:
                     try:
-                        if await iframe_element.is_visible(timeout=2000):
+                        if await iframe_element.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                             frame = await iframe_element.content_frame()
                             if frame:
                                 log_operation("获取Iframe内容(数据提取)", "通过可见 Iframe 进入成功")
                                 return frame
-                    except Exception:
+                    except Exception as e:
+                        log_error("检查Iframe可见性(数据提取)", e)
                         continue
             except Exception as e:
                 log_error("获取Iframe内容失败(数据提取)", e)
 
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(config.UI_RENDER_WAIT)
 
         log_operation("获取Iframe内容(数据提取)", "回退到主页面")
         return page
@@ -203,7 +205,8 @@ class DataExtractor:
                         field_name = await self._map_header_to_field(headers[i])
                         record[field_name] = cleaned
                     return record
-            except Exception:
+            except Exception as e:
+                log_error("提取行数据", e)
                 continue
 
         return {}
@@ -236,7 +239,8 @@ class DataExtractor:
                     rows_count = await rows.count()
                     if rows_count > 0:
                         break
-                except Exception:
+                except Exception as e:
+                    log_error("获取数据行数量", e)
                     continue
 
             if rows_count == 0:
@@ -277,11 +281,11 @@ class DataExtractor:
                         break
                     if raw_attempt < 2:
                         log_operation("合并表格原始数据", f"第 {raw_attempt + 1} 次获取为空，等待重试")
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                 except Exception as e:
                     if raw_attempt < 2:
                         log_error("合并表格原始数据获取失败，准备重试", e)
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                     else:
                         log_error("合并表格原始数据获取失败，已用完所有重试", e)
 
@@ -391,7 +395,7 @@ class DataExtractor:
         for selector in SELECTORS["TABLE"]["next_page"]:
             try:
                 next_btn = page.locator(selector).first
-                if await next_btn.is_visible(timeout=2000):
+                if await next_btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     # 检查按钮是否可点击（非禁用状态）
                     class_attr = await next_btn.get_attribute("class") or ""
                     aria_disabled = await next_btn.get_attribute("aria-disabled") or ""
@@ -401,7 +405,8 @@ class DataExtractor:
                     await next_btn.click()
                     log_operation("点击下一页", f"选择器: {selector}")
                     return True, False
-            except Exception:
+            except Exception as e:
+                log_error("点击下一页链接", e)
                 continue
         return False, False
 
@@ -421,11 +426,12 @@ class DataExtractor:
                 for s in SELECTORS["TABLE"]["page_number"]
             ]
             page_btn = page.locator(", ".join(page_selectors)).first
-            if await page_btn.is_visible(timeout=2000):
+            if await page_btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                 await page_btn.click()
                 log_operation("点击页码", f"页码: {page_num}")
                 return True
-        except Exception:
+        except Exception as e:
+            log_error("点击页码跳转", e)
             pass
         return False
 
@@ -446,21 +452,24 @@ class DataExtractor:
             for input_sel in go_input_selectors:
                 try:
                     go_input = page.locator(input_sel).first
-                    if await go_input.is_visible(timeout=2000):
+                    if await go_input.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         await go_input.fill(str(page_num))
                         # 点击 GO 按钮
                         for btn_sel in go_button_selectors:
                             try:
                                 go_btn = page.locator(btn_sel).first
-                                if await go_btn.is_visible(timeout=2000):
+                                if await go_btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                                     await go_btn.click()
                                     log_operation("GO按钮跳转", f"页码: {page_num}")
                                     return True
-                            except Exception:
+                            except Exception as e:
+                                log_error("点击GO按钮", e)
                                 continue
-                except Exception:
+                except Exception as e:
+                    log_error("GO按钮跳转输入", e)
                     continue
-        except Exception:
+        except Exception as e:
+            log_error("GO按钮跳转", e)
             pass
         return False
 
@@ -476,12 +485,13 @@ class DataExtractor:
         try:
             prev_height = await page.evaluate("document.body.scrollHeight")
             await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-            await asyncio.sleep(2)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
             new_height = await page.evaluate("document.body.scrollHeight")
             if new_height > prev_height:
                 log_operation("滚动加载", "检测到新内容加载")
                 return True
-        except Exception:
+        except Exception as e:
+            log_error("滚动加载检测", e)
             pass
         return False
 
@@ -558,10 +568,10 @@ class DataExtractor:
 
                 # 等待新数据加载
                 try:
-                    await page.wait_for_load_state("domcontentloaded", timeout=10000)
+                    await page.wait_for_load_state("domcontentloaded", timeout=config.DEFAULT_TIMEOUT_MS)
                 except PlaywrightTimeout:
                     pass
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
 
                 # 提取当前页数据
                 page_records = await self.get_page_records()
@@ -574,7 +584,7 @@ class DataExtractor:
                     )
                     if consecutive_empty == 1:
                         # 首次空结果：等待更长时间后重试一次
-                        await asyncio.sleep(2)
+                        await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                         page_records = await self.get_page_records()
                         if not page_records:
                             log_operation(

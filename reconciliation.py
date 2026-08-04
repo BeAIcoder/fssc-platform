@@ -323,8 +323,8 @@ class ReconciliationEngine:
         # 汇总统计
         lines.append("## 汇总统计")
         lines.append("")
-        lines.append(f"| 指标 | 数值 |")
-        lines.append(f"|------|------|")
+        lines.append("| 指标 | 数值 |")
+        lines.append("|------|------|")
         lines.append(f"| 总记录数 | {report.total_records} |")
         lines.append(f"| 匹配 | {report.matched_count} |")
         lines.append(f"| 差异 | {report.mismatched_count} |")

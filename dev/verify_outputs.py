@@ -15,9 +15,9 @@ if os.path.exists(print_path):
     print(f"  路径: {print_path}")
     print(f"  页数: {len(r.pages)} 页")
     print(f"  大小: {size_kb:.1f} KB")
-    print(f"  状态: 有效")
+    print("  状态: 有效")
 else:
-    print(f"  状态: 文件不存在!")
+    print("  状态: 文件不存在!")
 
 # 2. 验证合并PDF
 print("\n[2] 合并PDF")
@@ -28,9 +28,9 @@ if os.path.exists(merge_path):
     print(f"  路径: {merge_path}")
     print(f"  页数: {len(r.pages)} 页")
     print(f"  大小: {size_kb:.1f} KB")
-    print(f"  状态: 有效")
+    print("  状态: 有效")
 else:
-    print(f"  状态: 文件不存在!")
+    print("  状态: 文件不存在!")
 
 # 3. 验证附件文件
 print("\n[3] 附件文件")
@@ -45,7 +45,7 @@ if os.path.exists(attach_dir):
         fsize = os.path.getsize(os.path.join(attach_dir, f)) / 1024
         print(f"    - {f} ({fsize:.1f} KB)")
 else:
-    print(f"  状态: 目录不存在!")
+    print("  状态: 目录不存在!")
 
 # 4. 验证台账Excel
 print("\n[4] 台账Excel")
@@ -61,9 +61,9 @@ if os.path.exists(ledger_path):
     for row in range(2, ws.max_row + 1):
         data = [ws.cell(row, c).value for c in range(1, ws.max_column + 1)]
         print(f"  行{row}: {data}")
-    print(f"  状态: 有效")
+    print("  状态: 有效")
 else:
-    print(f"  状态: 文件不存在!")
+    print("  状态: 文件不存在!")
 
 # 5. 验证报告文件
 print("\n[5] 报告文件")
@@ -96,7 +96,7 @@ if os.path.exists(progress_path):
         overall = val.get("overall_status", "unknown")
         print(f"    {key}: {overall}")
 else:
-    print(f"  状态: 文件不存在!")
+    print("  状态: 文件不存在!")
 
 print("\n" + "=" * 60)
 print("验证完成")

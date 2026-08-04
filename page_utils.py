@@ -5,12 +5,13 @@ from typing import Callable, Optional
 
 from playwright.async_api import Page, Download
 
+import config
 from logger import log_operation, log_error
 from selectors import SELECTORS
 
 
 async def wait_for_element(
-    page: Page, selector: str, timeout: int = 30000
+    page: Page, selector: str, timeout: int = config.DEFAULT_TIMEOUT_MS
 ) -> bool:
     """等待元素出现在页面上，带重试机制。
 
@@ -45,7 +46,7 @@ async def safe_click(page: Page, selector: str) -> bool:
     """
     log_operation("点击元素", f"选择器: {selector}")
     try:
-        await page.wait_for_selector(selector, state="visible", timeout=10000)
+        await page.wait_for_selector(selector, state="visible", timeout=config.UI_ELEMENT_TIMEOUT_MS)
         await page.click(selector)
         return True
     except Exception as e:
@@ -68,7 +69,7 @@ async def safe_fill(page: Page, selector: str, value: str) -> bool:
     """
     log_operation("填充输入框", f"选择器: {selector}")
     try:
-        await page.wait_for_selector(selector, state="visible", timeout=10000)
+        await page.wait_for_selector(selector, state="visible", timeout=config.UI_ELEMENT_TIMEOUT_MS)
         await page.fill(selector, "")
         await page.fill(selector, value)
         return True
@@ -90,7 +91,7 @@ async def safe_select(page: Page, selector: str, value: str) -> bool:
     """
     log_operation("选择下拉框", f"选择器: {selector}, 值: {value}")
     try:
-        await page.wait_for_selector(selector, state="visible", timeout=10000)
+        await page.wait_for_selector(selector, state="visible", timeout=config.UI_ELEMENT_TIMEOUT_MS)
         await page.select_option(selector, value)
         return True
     except Exception as e:
@@ -181,7 +182,8 @@ async def recover_from_error(page: Page) -> bool:
                     recovered = True
                     log_operation("关闭弹窗成功")
                     break
-            except Exception:
+            except Exception as e:
+                log_error("点击关闭弹窗按钮失败", e)
                 continue
     except Exception as e:
         log_error("关闭弹窗尝试失败", e)
@@ -199,7 +201,8 @@ async def recover_from_error(page: Page) -> bool:
                     recovered = True
                     log_operation("关闭遮罩层成功")
                     break
-            except Exception:
+            except Exception as e:
+                log_error("点击遮罩层失败", e)
                 continue
     except Exception as e:
         log_error("关闭遮罩层尝试失败", e)
@@ -207,7 +210,7 @@ async def recover_from_error(page: Page) -> bool:
     # 尝试按 Escape 键关闭弹窗
     try:
         await page.keyboard.press("Escape")
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(config.UI_RENDER_WAIT)
         recovered = True
         log_operation("按 Escape 键尝试恢复")
     except Exception as e:

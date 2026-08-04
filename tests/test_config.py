@@ -47,11 +47,15 @@ class TestConfigUrls:
 
     def test_portal_url_is_http(self):
         import config
-        assert config.PORTAL_URL.startswith("http://") or config.PORTAL_URL.startswith("https://")
+        # PORTAL_URL 默认为空（需 .env 配置），仅当有值时验证格式
+        if config.PORTAL_URL:
+            assert config.PORTAL_URL.startswith("http://") or config.PORTAL_URL.startswith("https://")
 
     def test_fssc_base_url_is_http(self):
         import config
-        assert config.FSSC_BASE_URL.startswith("http://") or config.FSSC_BASE_URL.startswith("https://")
+        # FSSC_BASE_URL 默认为空（需 .env 配置），仅当有值时验证格式
+        if config.FSSC_BASE_URL:
+            assert config.FSSC_BASE_URL.startswith("http://") or config.FSSC_BASE_URL.startswith("https://")
 
     def test_fssc_url_equals_fssc_base_url(self):
         import config

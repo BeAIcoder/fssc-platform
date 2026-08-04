@@ -14,7 +14,7 @@ from filter import DataFilter
 from data_extractor import DataExtractor
 from ledger_export import LedgerExporter
 from gen_combined_payment_ledger import generate_combined_ledger
-from reconciliation import ReconciliationEngine
+from reconciliation import ReconciliationEngine, ReconciliationReport
 from print_worker import PrintWorker
 from attachment_manager import AttachmentManager
 from application_exporter import ApplicationExporter
@@ -26,6 +26,7 @@ from api_client import APIClient
 from worker_agent import WorkerAgent
 from alert import AlertManager, create_notifier_from_config
 
+import config
 from config import (
     OUTPUT_DIR,
     LOG_DIR,
@@ -108,7 +109,7 @@ class Orchestrator:
         return self._ledger_path
 
     @property
-    def reconciliation_report(self):
+    def reconciliation_report(self) -> Optional[ReconciliationReport]:
         """对账报告。"""
         return self._reconciliation_report
 
@@ -238,6 +239,24 @@ class Orchestrator:
                 f"付款合并台账: {combined_count}笔, ¥{combined_amount:,.2f} → {combined_path}",
                 status="success",
             )
+            # 同步复制到 paymentAccount/ 供后续阶段（bip-match/receipts）读取
+            try:
+                from config import PAYMENT_ACCOUNT_DIR
+                PAYMENT_ACCOUNT_DIR.mkdir(parents=True, exist_ok=True)
+                import shutil
+                # 先清理旧的合并台账文件（避免 glob 匹配到多份导致记录翻倍）
+                for old_file in PAYMENT_ACCOUNT_DIR.glob("付款台账_合同及付款单_*.xlsx"):
+                    old_file.unlink()
+                # 清理旧的独立台账文件（合并台账已包含全部来源，不再需要拆分）
+                for old_file in PAYMENT_ACCOUNT_DIR.glob("付款池台账_差旅费报销单_*.xlsx"):
+                    old_file.unlink()
+                for old_file in PAYMENT_ACCOUNT_DIR.glob("付款池台账_招待费报销单_*.xlsx"):
+                    old_file.unlink()
+                # 复制合并付款台账（已包含全部5种业务来源）
+                shutil.copy2(combined_path, PAYMENT_ACCOUNT_DIR / combined_path.name)
+                log_operation("协调器", f"台账已同步至 {PAYMENT_ACCOUNT_DIR}")
+            except Exception as e:
+                log_error("协调器", f"台账同步至paymentAccount失败: {e}")
         except Exception as e:
             log_error("协调器", f"生成付款合并台账失败: {e}")
 
@@ -252,6 +271,58 @@ class Orchestrator:
         )
 
         return self._records, self._ledger_path
+
+    def _split_ledger_to_payment_account(self, ledger_path: str, target_dir) -> None:
+        """将待付池台账按业务来源拆分为差旅费/招待费台账，复制到 paymentAccount/。
+
+        Args:
+            ledger_path: 待付池台账 Excel 路径
+            target_dir: paymentAccount 目录 Path
+        """
+        import openpyxl
+        wb = openpyxl.load_workbook(ledger_path, read_only=True)
+        ws = wb.active
+        rows = list(ws.iter_rows(values_only=True))
+        wb.close()
+        if not rows:
+            return
+
+        headers = list(rows[0])
+        # 找业务来源列
+        src_idx = None
+        for i, h in enumerate(headers):
+            if h and "业务来源" in str(h):
+                src_idx = i
+                break
+        if src_idx is None:
+            return
+
+        # 按业务来源分组
+        groups: dict[str, list] = {}
+        for row in rows[1:]:
+            src = str(row[src_idx] or "")
+            groups.setdefault(src, []).append(row)
+
+        # 映射到目标文件名
+        name_map = {
+            "差旅报销单": "付款池台账_差旅费报销单_2026上半年.xlsx",
+            "业务招待报销单": "付款池台账_招待费报销单_2026上半年.xlsx",
+        }
+
+        for src, fname in name_map.items():
+            data_rows = groups.get(src, [])
+            if not data_rows:
+                continue
+            out_wb = openpyxl.Workbook()
+            out_ws = out_wb.active
+            out_ws.title = "待付池台账"
+            out_ws.append(headers)
+            for r in data_rows:
+                out_ws.append(list(r))
+            out_path = target_dir / fname
+            out_wb.save(out_path)
+            out_wb.close()
+            log_operation("协调器", f"拆分台账: {src} → {out_path} ({len(data_rows)}条)")
 
     async def process_records(self, records: list[dict], ledger_path: str) -> list[dict]:
         """使用多个 Worker Agent 并发处理记录。
@@ -407,7 +478,7 @@ class Orchestrator:
 
                 # 刷新页面触发请求
                 await page.reload(wait_until="domcontentloaded")
-                await asyncio.sleep(3)
+                await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
                 # 应用筛选触发查询请求
                 await self._data_filter.apply_all_filters(
@@ -415,7 +486,7 @@ class Orchestrator:
                     date_end=self.date_end,
                     sources=self.sources,
                 )
-                await asyncio.sleep(3)
+                await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
                 # 停止捕获并分析
                 await self._api_analyzer.stop_capture()
@@ -478,8 +549,8 @@ class Orchestrator:
             summary = self._audit_logger.get_summary()
             lines.append("## 审计摘要")
             lines.append("")
-            lines.append(f"| 指标 | 数值 |")
-            lines.append(f"|------|------|")
+            lines.append("| 指标 | 数值 |")
+            lines.append("|------|------|")
             lines.append(f"| 总操作数 | {summary.get('total', 0)} |")
             lines.append(f"| 成功 | {summary.get('success_count', 0)} |")
             lines.append(f"| 失败 | {summary.get('failure_count', 0)} |")
@@ -505,8 +576,8 @@ class Orchestrator:
             lines.append("## 对账结果")
             lines.append("")
             report = self._reconciliation_report
-            lines.append(f"| 指标 | 数值 |")
-            lines.append(f"|------|------|")
+            lines.append("| 指标 | 数值 |")
+            lines.append("|------|------|")
             lines.append(f"| 总记录数 | {report.total_records} |")
             lines.append(f"| 匹配 | {report.matched_count} |")
             lines.append(f"| 差异 | {report.mismatched_count} |")
@@ -522,8 +593,8 @@ class Orchestrator:
 
             lines.append("## 记录处理汇总")
             lines.append("")
-            lines.append(f"| 指标 | 数值 |")
-            lines.append(f"|------|------|")
+            lines.append("| 指标 | 数值 |")
+            lines.append("|------|------|")
             lines.append(f"| 总记录数 | {total} |")
             lines.append(f"| 完成 | {completed} |")
             lines.append(f"| 部分完成 | {partial} |")
@@ -618,11 +689,11 @@ class Orchestrator:
             # 第三步：对账检查
             if self._reconciliation_report:
                 passed = self._reconciliation_engine.is_reconciliation_passed(
-                    self._reconciliation_report, threshold=95.0,
+                    self._reconciliation_report, threshold=config.RECONCILIATION_THRESHOLD,
                 )
                 if not passed:
                     logger.warning(
-                        f"对账匹配率 {self._reconciliation_report.match_rate}% 低于阈值 95%，"
+                        f"对账匹配率 {self._reconciliation_report.match_rate}% 低于阈值 {config.RECONCILIATION_THRESHOLD}%，"
                         f"请检查数据一致性"
                     )
 

@@ -4,9 +4,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 
-import fitz  # PyMuPDF - 用于批次PDF页面提取
-
-from bip_printer.models import VoucherRecord, BOOK_SHORT_MAP as _BOOK_SHORT_MAP
+from bip_printer.models import BOOK_SHORT_MAP as _BOOK_SHORT_MAP  # noqa: F401 — re-exported for test patching
 from bip_printer.constants import (
     BIP_PAGE_LIMIT,
     SLEEP_AFTER_PAGE_TURN,
@@ -20,11 +18,12 @@ from bip_printer.constants import (
 )
 from bip_printer.utils import (
     extract_number as _extract_number,
-    verify_pdf_content as _verify_pdf_content,
     log as _log,
 )
-from bip_printer.printing_extract import click_header_checkbox, extract_target_page
-from bip_printer.printing_layout import get_pagination_info, goto_next_page
+from utils.pdf_utils import extract_text_from_page
+from logger import log_error
+# click_header_checkbox, extract_target_page, get_pagination_info, goto_next_page
+# are accessed via mixin._xxx() at runtime, not via direct import here.
 
 import config
 PDF_DIR = config.BIP_PDF_DIR
@@ -60,17 +59,20 @@ async def print_and_download_batch(mixin, frame, page, save_name: str, cb_count:
                 captured_bytes.append(body)
                 pdf_captured.set()
             await route.fulfill(response=response, body=body)
-        except Exception:
+        except Exception as e:
+            log_error("PDF拦截异常", e)
             try:
                 await route.continue_()
-            except Exception:
+            except Exception as e:
+                log_error("PDF路由继续失败", e)
                 pass
 
     patterns = ["**/u8cprint/styletemplate/getPdfContent**", "**/iuap-print-pdf/pdf/print**"]
     for pat in patterns:
         try:
             await mixin.context.route(pat, _intercept)
-        except Exception:
+        except Exception as e:
+            log_error("注册PDF拦截器失败", e)
             pass
 
     # 全选
@@ -87,14 +89,15 @@ async def print_and_download_batch(mixin, frame, page, save_name: str, cb_count:
             if (btn) { btn.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true})); return true; }
             return false;
         }""")
-    except Exception:
+    except Exception as e:
+        log_error("批量点击打印按钮失败", e)
         pass
 
     await asyncio.sleep(SLEEP_AFTER_PRINT_CLICK)
 
     # 等预览页面 + 点下载
     for _ in range(15):
-        await asyncio.sleep(1)
+        await asyncio.sleep(config.UI_SHORT_WAIT)
         for pg in mixin.context.pages:
             if "getPreview" in (pg.url or "") or "printdesign" in (pg.url or ""):
                 try:
@@ -104,7 +107,8 @@ async def print_and_download_batch(mixin, frame, page, save_name: str, cb_count:
                         }
                         return false;
                     }""")
-                except Exception:
+                except Exception as e:
+                    log_error("预览页点击下载失败", e)
                     pass
                 break
 
@@ -118,7 +122,8 @@ async def print_and_download_batch(mixin, frame, page, save_name: str, cb_count:
     for pat in patterns:
         try:
             await mixin.context.unroute(pat)
-        except Exception:
+        except Exception as e:
+            log_error("取消PDF拦截失败", e)
             pass
 
     return captured_bytes[0] if captured_bytes else None
@@ -189,12 +194,13 @@ async def process_period_batch(mixin, frame, page, vouchers: list, period: str, 
     # 2. 搜索（清空凭证号，只设期间，让BIP返回该期间所有凭证）
     try:
         billcode_inp = frame.locator('[fieldid="bd_voucherlist|billcode"]').first
-        if await billcode_inp.is_visible(timeout=2000):
+        if await billcode_inp.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
             await billcode_inp.click(force=True)
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(config.UI_MICRO_WAIT)
             await billcode_inp.fill("")
-            await asyncio.sleep(0.1)
-    except Exception:
+            await asyncio.sleep(config.UI_MICRO_WAIT)
+    except Exception as e:
+        log_error("清空凭证号输入框失败", e)
         pass
 
     if not await mixin.search_voucher(frame, "", target_period=period):
@@ -220,7 +226,8 @@ async def process_period_batch(mixin, frame, page, vouchers: list, period: str, 
                 else:
                     result["failed"] += 1
             return result
-    except Exception:
+    except Exception as e:
+        log_error("检查搜索返回行数失败", e)
         pass
 
     # 4. 分页批量打印（修复：BIP全选只选当前页<=BIP_PAGE_LIMIT条，需逐页打印后合并）
@@ -254,7 +261,7 @@ async def process_period_batch(mixin, frame, page, vouchers: list, period: str, 
                 _log(f"  已到最后一页，当前第 {page_num} 页", "INFO")
                 break
             elif nav_result == "failed":
-                _log(f"  ⚠️ 翻页失败，剩余页面将逐条处理", "WARN")
+                _log("  ⚠️ 翻页失败，剩余页面将逐条处理", "WARN")
                 break
             page_num += 1
             await asyncio.sleep(SLEEP_AFTER_PAGE_TURN)
@@ -283,9 +290,9 @@ async def process_period_batch(mixin, frame, page, vouchers: list, period: str, 
         pdf_bytes = await mixin._print_and_download_batch(frame, page, batch_name, cb_count=cb_count)
 
     if not pdf_bytes:
-        _log(f"批量打印失败，逐个回退...", "WARN")
+        _log("批量打印失败，逐个回退...", "WARN")
         await mixin._close_all_popups(page)
-        await asyncio.sleep(1)
+        await asyncio.sleep(config.UI_SHORT_WAIT)
         for v in pending:
             if await mixin.process_single_voucher(v):
                 result["success"] += 1
@@ -295,7 +302,6 @@ async def process_period_batch(mixin, frame, page, vouchers: list, period: str, 
 
     # 5. 从多页PDF中按3D匹配提取各凭证页
     try:
-        import io
         doc = _fitz.open(stream=pdf_bytes, filetype="pdf")
         total_pages = doc.page_count
         _log(f"下载完成: {total_pages} 页，开始3D匹配提取...", "OK")
@@ -310,7 +316,7 @@ async def process_period_batch(mixin, frame, page, vouchers: list, period: str, 
             period_variants = [v.period, v.period.replace("-", "/")]
 
             for pi in range(total_pages):
-                page_text = doc[pi].get_text()
+                page_text = extract_text_from_page(doc, pi)
                 if "记账凭证" not in page_text and "凭证号" not in page_text:
                     continue
 
@@ -345,7 +351,7 @@ async def process_period_batch(mixin, frame, page, vouchers: list, period: str, 
         if failed_vouchers:
             _log(f"批次未覆盖 {len(failed_vouchers)} 个(高编号/跨页)，逐个回退打印...", "WARN")
             await mixin._close_all_popups(page)
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
             for v in failed_vouchers:
                 if await mixin.process_single_voucher(v):
                     result["success"] += 1
@@ -356,7 +362,7 @@ async def process_period_batch(mixin, frame, page, vouchers: list, period: str, 
     except Exception as e:
         _log(f"批次PDF提取失败: {e}，逐个回退...", "ERROR")
         await mixin._close_all_popups(page)
-        await asyncio.sleep(1)
+        await asyncio.sleep(config.UI_SHORT_WAIT)
         for v in pending:
             if await mixin.process_single_voucher(v):
                 result["success"] += 1

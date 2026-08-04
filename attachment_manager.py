@@ -11,6 +11,7 @@ from playwright.async_api import Download, Frame, Page
 
 from browser_manager import BrowserManager
 from config import DOWNLOAD_TIMEOUT_MS
+import config
 from logger import log_operation, log_error, log_audit
 from page_utils import wait_for_download, SELECTORS
 
@@ -143,7 +144,7 @@ class AttachmentManager:
         for attachment in attachments:
             result = await self.download_attachment(attachment, save_dir)
             results.append(result)
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(config.UI_RENDER_WAIT)
 
         success_count = sum(1 for a in results if a.is_success)
         fail_count = len(results) - success_count
@@ -271,9 +272,11 @@ class AttachmentManager:
                             if any(it["name"] == name for it in items):
                                 continue
                             items.append({"name": name, "url": href})
-                        except Exception:
+                        except Exception as e:
+                            log_error("查找文件条目失败", e)
                             continue
-            except Exception:
+            except Exception as e:
+                log_error("查找文件区域失败", e)
                 continue
 
         return items
@@ -302,7 +305,8 @@ class AttachmentManager:
 
                     file_type = self._classify_file_type(name, href)
                     attachments.append(AttachmentInfo(name=name, url=href, file_type=file_type))
-                except Exception:
+                except Exception as e:
+                    log_error("回退查找下载链接失败", e)
                     continue
 
             download_button_selectors = SELECTORS["ATTACHMENT"]["fallback_download"][4:]
@@ -317,7 +321,8 @@ class AttachmentManager:
                     seen_names.add(btn_text)
                     file_type = self._classify_file_type(btn_text, "")
                     attachments.append(AttachmentInfo(name=btn_text, url="", file_type=file_type))
-                except Exception:
+                except Exception as e:
+                    log_error("回退查找下载按钮失败", e)
                     continue
 
         except Exception as e:
@@ -355,7 +360,8 @@ class AttachmentManager:
                     )
                     if download is not None:
                         return download
-                except Exception:
+                except Exception as e:
+                    log_error("点击下载选择器失败", e)
                     continue
         except Exception as e:
             log_error(f"点击下载失败 ({name})", e)

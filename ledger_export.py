@@ -397,7 +397,6 @@ class LedgerExporter:
                 norm_records = filtered
 
             # 构建列名
-            field_keys = [field for field, _ in FULL_HEADER_MAP]
             columns = ["序号"] + [display for _, display in FULL_HEADER_MAP] + ["备注"]
 
             # 转换为 DataFrame

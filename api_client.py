@@ -213,6 +213,9 @@ class APIClient:
             except Exception as e:
                 log_error("API请求未知异常", e)
                 return None
+
+        if last_error:
+            log_error("API请求失败(全部重试失败)", last_error)
         return None
 
     async def query_records(

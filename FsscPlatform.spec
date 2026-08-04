@@ -186,6 +186,15 @@ a = Analysis(
         "wx",
         "tk",
         "tcl",
+        # 精简传递依赖（项目无直接引用，可省 ~187MB）
+        "pyarrow",
+        "llvmlite",
+        "numba",
+        # 排除全局环境中无关的大依赖（非项目所需）
+        "jieba",
+        "weasyprint",
+        "smartmoneyconcepts",
+        "smart_open",
     ],
     noarchive=False,
     optimize=0,

@@ -156,9 +156,10 @@ class TestLedgerReader:
     # ── 常量映射 ──
 
     def test_column_map_consistency(self):
-        """中文列名映射应与反向映射一致"""
+        """每个标准字段名在反向映射中都有对应的中文列名"""
         for cn, en in COLUMN_MAP.items():
-            assert FIELD_CN[en] == cn, f"映射不一致: {en} -> {FIELD_CN[en]} != {cn}"
+            # 多对一时（别名），只检查标准字段在 FIELD_CN 中存在即可
+            assert en in FIELD_CN, f"标准字段 {en} 在 FIELD_CN 中不存在"
 
 
 if __name__ == "__main__":

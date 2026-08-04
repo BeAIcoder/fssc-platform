@@ -15,12 +15,10 @@ import os
 import re
 import sys
 import hashlib
-from datetime import datetime
 from pathlib import Path
 from urllib.parse import urljoin, quote, unquote
 
 import requests
-from pypdf import PdfReader, PdfWriter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -29,23 +27,26 @@ from auth import AuthManager
 from navigator import Navigator
 from filter import DataFilter
 from config import DATE_START, DATE_END, OUTPUT_DIR, FSSC_BASE_URL
-from logger import log_operation, log_error
+import config
+from logger import log_operation, log_error, log_console
 from selectors import SELECTORS
 from utils.pdf_utils import merge_pdfs as _merge_pdfs_util
+from utils.ledger_utils import to_float, safe_filename as _safe_filename
 
 SAVE_ROOT = OUTPUT_DIR / "pdf_exports_v5"
 
 
-def find_latest_json():
+def find_latest_json() -> Path | None:
     jsons = sorted(OUTPUT_DIR.glob("原始数据_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     return jsons[0] if jsons else None
 
 
-def sanitize_filename(name):
-    return re.sub(r'[\\/:*?"<>|]', '_', name).strip()
+def sanitize_filename(name) -> str:
+    """清理文件名非法字符（委托给 utils.ledger_utils.safe_filename，不截断）。"""
+    return _safe_filename(name, max_len=500)
 
 
-def file_hash(filepath):
+def file_hash(filepath) -> str:
     h = hashlib.md5()
     with open(filepath, 'rb') as f:
         while True:
@@ -56,7 +57,7 @@ def file_hash(filepath):
     return h.hexdigest()
 
 
-def deduplicate_files(filepaths):
+def deduplicate_files(filepaths) -> tuple[list[str], list[str]]:
     """MD5内容去重 + 文件名去重。"""
     seen_hashes = {}
     unique = []
@@ -79,7 +80,7 @@ def deduplicate_files(filepaths):
     return unique, duplicates
 
 
-def extract_keywords_from_title(title, applicant):
+def extract_keywords_from_title(title, applicant) -> str:
     person = applicant or ""
     match = re.search(r'项目(.+?)关于', title)
     if match:
@@ -101,7 +102,7 @@ def extract_keywords_from_title(title, applicant):
 
 
 
-def get_category_dir(business_source):
+def get_category_dir(business_source) -> str:
     """根据业务来源返回分类目录名。"""
     if "差旅" in business_source or "出差" in business_source:
         return "差旅"
@@ -133,7 +134,7 @@ class BatchExporterV5:
             frame = page.frame(url=lambda url: url and "fin_index" in url)
             if frame:
                 return frame
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(config.UI_RENDER_WAIT)
         return None
 
     async def open_detail(self, document_no: str) -> dict:
@@ -171,13 +172,14 @@ class BatchExporterV5:
                 try:
                     await iframe.evaluate("([t, i]) => viewDocDetail(t, i)", [doc_type, doc_id])
                     break
-                except Exception:
+                except Exception as e:
+                    log_error("viewDocDetail重试", e)
                     if attempt < 2:
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                         iframe = await self.get_list_iframe()
                         continue
                     raise
-            await asyncio.sleep(3)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
         except Exception as e:
             log_error(f"viewDocDetail失败 ({document_no})", e)
             return {}
@@ -193,11 +195,13 @@ class BatchExporterV5:
                         if document_no in text:
                             return {"detail_frame": f, "detail_url": f.url,
                                     "doc_type": doc_type, "doc_id": doc_id}
-                    except Exception:
+                    except Exception as e:
+                        log_error("iframe查找", e)
                         continue
-            except Exception:
+            except Exception as e:
+                log_error("详情页iframe遍历", e)
                 pass
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
 
         return {}
 
@@ -229,13 +233,14 @@ class BatchExporterV5:
 
         try:
             print_page = await page.context.new_page()
-            await print_page.goto(print_url, wait_until="domcontentloaded", timeout=30000)
-            await asyncio.sleep(3)
+            await print_page.goto(print_url, wait_until="domcontentloaded", timeout=config.DEFAULT_TIMEOUT_MS)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
             try:
-                await print_page.wait_for_load_state("networkidle", timeout=30000)
-            except Exception:
+                await print_page.wait_for_load_state("networkidle", timeout=config.DEFAULT_TIMEOUT_MS)
+            except Exception as e:
+                log_error("networkidle等待", e)
                 pass
-            await asyncio.sleep(2)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
             await print_page.pdf(path=save_path, format="A4", print_background=True)
             log_operation("打印审批表", f"保存: {save_path}")
             await print_page.close()
@@ -244,7 +249,8 @@ class BatchExporterV5:
             log_error("打印审批表失败", e)
             try:
                 await print_page.close()
-            except Exception:
+            except Exception as e:
+                log_error("打印页关闭", e)
                 pass
             return False
 
@@ -268,16 +274,6 @@ class BatchExporterV5:
             log_error("打印申请单审批表", "未找到applyId")
             return False
 
-    async def print_contract_approval(self, detail_frame, detail_url, document_no, save_path) -> bool:
-        """打印立项流程的合同/审批表为PDF。
-
-        适用于付款单/合同付款单/合同分摊付款单。
-        通过详情页URL使用 common_print_approval_history 打印完整审批表，
-        该表包含立项流程的合同信息。
-        """
-        log_operation("打印立项流程合同", f"单据编号: {document_no}")
-        return await self.print_approval_history(detail_url, document_no, save_path)
-
         # 构造正确的申请单审批历史URL
         if "差旅" in business_source or "出差" in business_source:
             app_src_url = f"{FSSC_BASE_URL}/workFlow/approval/travelApply/approval/{apply_id}"
@@ -287,26 +283,6 @@ class BatchExporterV5:
         log_operation("申请单审批表", f"applyId={apply_id}, applyNo={apply_no}, URL={app_src_url}")
 
         return await self.print_approval_history(app_src_url, apply_no or document_no, save_path)
-
-    async def print_contract_approval(self, detail_frame, detail_url, document_no, save_path) -> bool:
-        """打印立项流程的合同/审批表为PDF。
-
-        适用于付款单/合同付款单/合同分摊付款单。
-        通过详情页URL使用 common_print_approval_history 打印完整审批表，
-        该表包含立项流程的合同信息。
-        """
-        log_operation("打印立项流程合同", f"单据编号: {document_no}")
-        return await self.print_approval_history(detail_url, document_no, save_path)
-
-    async def print_contract_approval(self, detail_frame, detail_url, document_no, save_path) -> bool:
-        """打印立项流程的合同/审批表为PDF。
-
-        适用于付款单/合同付款单/合同分摊付款单。
-        通过详情页URL使用 common_print_approval_history 打印完整审批表，
-        该表包含立项流程的合同信息。
-        """
-        log_operation("打印立项流程合同", f"单据编号: {document_no}")
-        return await self.print_approval_history(detail_url, document_no, save_path)
 
     async def print_contract_approval(self, detail_frame, detail_url, document_no, save_path) -> bool:
         """打印立项流程的合同/审批表为PDF。
@@ -355,7 +331,8 @@ class BatchExporterV5:
                         att_name = text if text and text != "查看" else f"附件_{i+1}"
 
                     attachments.append({"url": abs_url, "name": att_name})
-                except Exception:
+                except Exception as e:
+                    log_error("附件链接提取", e)
                     continue
         except Exception as e:
             log_error("提取附件异常", e)
@@ -442,16 +419,18 @@ class BatchExporterV5:
         for selector in SELECTORS["DIALOG"]["detail_close"]:
             try:
                 btn = page.locator(selector).first
-                if await btn.is_visible(timeout=2000):
+                if await btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     await btn.click()
-                    await asyncio.sleep(1)
+                    await asyncio.sleep(config.UI_SHORT_WAIT)
                     return
-            except Exception:
+            except Exception as e:
+                log_error("关闭按钮检查", e)
                 continue
         try:
             await page.keyboard.press("Escape")
-            await asyncio.sleep(0.5)
-        except Exception:
+            await asyncio.sleep(config.UI_RENDER_WAIT)
+        except Exception as e:
+            log_error("Escape关闭", e)
             pass
 
     async def process_record(self, record: dict, save_root: str) -> dict:
@@ -491,12 +470,8 @@ class BatchExporterV5:
         result["dir_name"] = dir_name
 
         # 生成符合规范的文件名前缀: 付款单号_发起人_收款人_流程标题关键字_付款金额
-        amount_str = ""
-        try:
-            amt_val = float(str(amount).replace(",", ""))
-            amount_str = f"{amt_val:.2f}元"
-        except (ValueError, TypeError):
-            pass
+        amt_val = to_float(amount)
+        amount_str = f"{amt_val:.2f}元"
         name_prefix = sanitize_filename(
             f"{document_no}_{applicant}_{payee_name}_{business_source}_{amount_str}"
         )
@@ -530,7 +505,7 @@ class BatchExporterV5:
 
         # 5. 关闭详情页
         await self.close_detail()
-        await asyncio.sleep(1)
+        await asyncio.sleep(config.UI_SHORT_WAIT)
 
         # 6. 去重
         all_files = [f for f in result["files"] if os.path.exists(f)]
@@ -540,7 +515,8 @@ class BatchExporterV5:
             for df in dup_files:
                 try:
                     os.remove(df)
-                except Exception:
+                except Exception as e:
+                    log_error("删除重复文件", e)
                     pass
             result["files"] = unique_files
 
@@ -587,7 +563,8 @@ class BatchExporterV5:
                 return el ? el.value : '';
             }""")
             return title or ""
-        except Exception:
+        except Exception as e:
+            log_error("提取详情标题", e)
             return ""
 
 
@@ -618,13 +595,13 @@ async def run_batch(records, source_name, bm, df, page):
             results.append({"document_no": doc_no, "status": "completed", "files": [], "errors": []})
 
     if not pending:
-        print(f"  {source_name}: 全部已完成，跳过")
+        log_console(f"  {source_name}: 全部已完成，跳过", "批量导出")
         return results
 
-    print(f"  {source_name}: 待处理 {len(pending)}/{len(records)} 条")
+    log_console(f"  {source_name}: 待处理 {len(pending)}/{len(records)} 条", "批量导出")
 
     await df.reset_filter()
-    await asyncio.sleep(2)
+    await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
     await df.set_date_range(DATE_START, DATE_END)
     await df.set_business_source(source_name)
 
@@ -635,16 +612,18 @@ async def run_batch(records, source_name, bm, df, page):
                 const btn = document.querySelector('#paymentFormSearch button#btn_query');
                 if (btn) btn.click();
             }""")
-        except Exception:
+        except Exception as e:
+            log_error("查询按钮点击", e)
             await df.apply_filter()
-        await asyncio.sleep(3)
+        await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
         try:
             await iframe.evaluate("""() => {
                 const table = $('#payment_table');
                 if (table.length) table.bootstrapTable('refreshOptions', {pageSize: 500});
             }""")
-            await asyncio.sleep(3)
-        except Exception:
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
+        except Exception as e:
+            log_error("表格刷新", e)
             pass
 
     for idx, record in enumerate(pending, 1):
@@ -655,13 +634,13 @@ async def run_batch(records, source_name, bm, df, page):
             results.append(result)
             print(f"    -> {result['status']}")
         except Exception as e:
-            print(f"    -> 异常: {e}")
+            log_error(f"导出单条 {document_no}", e)
             results.append({"document_no": document_no, "status": "failed", "errors": [str(e)], "files": []})
 
     return results
 
 
-async def main():
+async def main() -> None:
     print("=" * 70)
     print("  批量导出PDF V5 - 全业务来源（差旅/招待/付款单/合同付款/合同分摊）")
     print("=" * 70)
@@ -711,7 +690,7 @@ async def main():
         failed = sum(1 for r in all_results if r["status"] == "failed")
 
         print(f"\n{'='*70}")
-        print(f"  完成: {completed}/{len(all_results)} | 失败: {failed}")
+        log_console(f"  完成: {completed}/{len(all_results)} | 失败: {failed}", "批量导出")
         print(f"  输出: {SAVE_ROOT}")
 
         with open(SAVE_ROOT / "export_report.json", 'w', encoding='utf-8') as f:

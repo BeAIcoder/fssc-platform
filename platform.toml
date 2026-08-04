@@ -9,12 +9,14 @@ require_v2_only = true
 keep_going = false
 
 # 各 stage 按数组顺序执行（enabled=false 的会被跳过）
-# 说明：fssc 需浏览器+凭据，默认关闭；其余为离线三源合并校验链。
+# 说明：args 字段指定传递给脚本的命令行参数
+
 [[stage]]
 name = "fssc"
 script = "main.py"
-enabled = false
-description = "FSSC 门户附件下载（需浏览器+凭据，默认关闭）"
+enabled = true
+args = "--headless"
+description = "FSSC 门户附件下载（headless 浏览器+凭据）"
 
 [[stage]]
 name = "bip-export"

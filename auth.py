@@ -8,18 +8,22 @@
 """
 
 import asyncio
-import io
 from typing import Optional
 from urllib.parse import urljoin
 
-from PIL import Image, ImageOps
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
 
 from browser_manager import BrowserManager
-from config import PORTAL_URL, FSSC_URL, USERNAME, PASSWORD
+import config
 from logger import log_operation, log_error, log_audit
 from page_utils import safe_click, wait_for_element
 from selectors import SELECTORS
+
+# 兼容直接引用
+PORTAL_URL = config.PORTAL_URL
+FSSC_URL = config.FSSC_URL
+USERNAME = config.USERNAME
+PASSWORD = config.PASSWORD
 
 
 class AuthManager:
@@ -52,7 +56,7 @@ class AuthManager:
 
             # 导航到门户地址（会重定向到 SSO 登录页面）
             await page.goto(PORTAL_URL, wait_until="domcontentloaded")
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
             log_operation("页面已加载", f"标题: {await page.title()}, URL: {page.url}")
 
             # 检查是否已通过 SSO 登录（页面未重定向到登录页）
@@ -122,7 +126,7 @@ class AuthManager:
                     log_operation("登录失败", f"第 {attempt} 次尝试失败: {error_msg}，准备刷新验证码重试")
                     if attempt < max_retries:
                         await self._refresh_captcha(page)
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                         continue
 
                 # 非验证码错误或已用完重试次数
@@ -165,10 +169,11 @@ class AuthManager:
             for selector in SELECTORS["AUTH"]["logged_in_indicators"]:
                 try:
                     element = page.locator(selector).first
-                    if await element.is_visible(timeout=2000):
+                    if await element.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         log_operation("登录状态检查", "检测到已登录标识")
                         return True
-                except Exception:
+                except Exception as e:
+                    log_error("登录状态标识检测", e)
                     continue
 
             log_operation("登录状态检查", "未检测到登录标识")
@@ -191,7 +196,7 @@ class AuthManager:
         try:
             page = await self._bm.get_page()
             await page.goto(FSSC_URL, wait_until="domcontentloaded")
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
             log_operation("财务共享平台页面已加载", f"URL: {page.url}, 标题: {await page.title()}")
 
             # 如果已登录（URL 不含 login），直接返回成功
@@ -219,10 +224,10 @@ class AuthManager:
 
             # 等待跳转
             try:
-                await page.wait_for_load_state("domcontentloaded", timeout=20000)
+                await page.wait_for_load_state("domcontentloaded", timeout=config.UI_LOAD_TIMEOUT_MS)
             except PlaywrightTimeout:
                 pass
-            await asyncio.sleep(2)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
             if "login" not in page.url.lower():
                 log_audit("登录财务共享平台", FSSC_URL, "成功")
@@ -251,7 +256,7 @@ class AuthManager:
             是否找到登录表单。
         """
         for selector in SELECTORS["AUTH"]["login_form_username"]:
-            if await wait_for_element(page, selector, timeout=5000):
+            if await wait_for_element(page, selector, timeout=config.UI_ELEMENT_TIMEOUT_MS):
                 log_operation("找到用户名输入框", f"选择器: {selector}")
                 return True
 
@@ -305,13 +310,13 @@ class AuthManager:
         """
         try:
             el = page.locator(selector).first
-            await el.wait_for(state="visible", timeout=5000)
+            await el.wait_for(state="visible", timeout=config.UI_ELEMENT_TIMEOUT_MS)
 
             # 方法1：使用 Playwright 的 fill（先清空再填充）
             await el.fill("")
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(config.UI_MICRO_WAIT)
             await el.fill(value)
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(config.UI_INPUT_WAIT)
 
             # 验证值是否正确设置
             actual = await el.input_value()
@@ -335,7 +340,7 @@ class AuthManager:
                 }""",
                 {"selector": selector, "value": value},
             )
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(config.UI_INPUT_WAIT)
             actual = await el.input_value()
             return actual == value
         except Exception as e:
@@ -395,7 +400,7 @@ class AuthManager:
                 }""",
                 {"username": USERNAME, "password": PASSWORD},
             )
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(config.UI_CLICK_WAIT)
             log_operation("直接设置凭据", "凭据已设置")
             return True
         except Exception as e:
@@ -416,12 +421,13 @@ class AuthManager:
         for selector in SELECTORS["AUTH"]["username_tab"]:
             try:
                 tab = page.locator(selector).first
-                if await tab.is_visible(timeout=2000):
+                if await tab.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     await tab.click()
                     log_operation("点击用户名登录标签", f"选择器: {selector}")
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(config.UI_RENDER_WAIT)
                     return True
-            except Exception:
+            except Exception as e:
+                log_error("用户名登录标签切换", e)
                 continue
         return False
 
@@ -445,10 +451,11 @@ class AuthManager:
         for selector in captcha_input_selectors:
             try:
                 el = page.locator(selector).first
-                if await el.is_visible(timeout=2000):
+                if await el.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     input_found = True
                     break
-            except Exception:
+            except Exception as e:
+                log_error("验证码输入框检测", e)
                 continue
 
         if not input_found:
@@ -460,11 +467,12 @@ class AuthManager:
         for selector in captcha_img_selectors:
             try:
                 img = page.locator(selector).first
-                if await img.is_visible(timeout=2000):
+                if await img.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     img_src = await img.get_attribute("src") or ""
                     if img_src:
                         return img_src
-            except Exception:
+            except Exception as e:
+                log_error("验证码图片检测", e)
                 continue
 
         log_operation("验证码图片", "未找到图片源")
@@ -560,20 +568,21 @@ class AuthManager:
         for selector in captcha_input_selectors:
             try:
                 el = page.locator(selector).first
-                if await el.is_visible(timeout=2000):
+                if await el.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     input_el = el
                     input_selector = selector
                     break
-            except Exception:
+            except Exception as e:
+                log_error("验证码输入框定位", e)
                 continue
 
         if input_el is None:
             return False
 
         await input_el.fill("")
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(config.UI_MICRO_WAIT)
         await input_el.fill(best_code)
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(config.UI_INPUT_WAIT)
         # 验证填写结果
         actual = await input_el.input_value()
         if actual != best_code:
@@ -588,7 +597,7 @@ class AuthManager:
                 }""",
                 {"selector": input_selector, "value": best_code},
             )
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(config.UI_INPUT_WAIT)
         log_operation("验证码识别并填写", f"最终结果: {best_code}")
         return True
 
@@ -658,7 +667,7 @@ class AuthManager:
         """
         try:
             img = page.locator(SELECTORS["AUTH"]["captcha_refresh"][0]).first
-            if await img.is_visible(timeout=2000):
+            if await img.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                 await img.click()
                 log_operation("刷新验证码")
                 return True
@@ -712,7 +721,8 @@ class AuthManager:
             output3 = io.BytesIO()
             opened.save(output3, format="PNG")
             results.append(output3.getvalue())
-        except Exception:
+        except Exception as e:
+            log_error("验证码形态学预处理", e)
             # 形态学操作失败时跳过策略3
             pass
 
@@ -746,7 +756,7 @@ class AuthManager:
         """
         # 等待页面跳转或加载完成，最多 20 秒
         try:
-            await page.wait_for_load_state("domcontentloaded", timeout=20000)
+            await page.wait_for_load_state("domcontentloaded", timeout=config.UI_LOAD_TIMEOUT_MS)
         except PlaywrightTimeout:
             pass
 
@@ -766,7 +776,7 @@ class AuthManager:
             if await self._has_success_indicator(page):
                 return True, ""
 
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
 
         # 最后检查一次 URL
         if "login" not in page.url.lower():
@@ -786,12 +796,13 @@ class AuthManager:
         for selector in SELECTORS["AUTH"]["login_error"]:
             try:
                 el = page.locator(selector).first
-                if await el.is_visible(timeout=1000):
+                if await el.is_visible(timeout=config.UI_PROBE_TIMEOUT_MS):
                     text = await el.inner_text()
                     text = text.strip()
                     if text and text not in ["Browser cookies disabled", "Your browser does not accept cookies. Single Sign On WILL NOT WORK."]:
                         return text
-            except Exception:
+            except Exception as e:
+                log_error("登录错误文本获取", e)
                 continue
         return ""
 
@@ -807,8 +818,9 @@ class AuthManager:
         for selector in SELECTORS["AUTH"]["success_indicator"]:
             try:
                 element = page.locator(selector).first
-                if await element.is_visible(timeout=1000):
+                if await element.is_visible(timeout=config.UI_PROBE_TIMEOUT_MS):
                     return True
-            except Exception:
+            except Exception as e:
+                log_error("登录成功标识检测", e)
                 continue
         return False

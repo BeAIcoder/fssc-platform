@@ -16,6 +16,7 @@ from page_utils import (
     handle_dialog,
     recover_from_error,
 )
+import config
 
 
 class TestWaitForElement:
@@ -50,7 +51,7 @@ class TestSafeClick:
         mock_page = AsyncMock(spec=Page)
         result = await safe_click(mock_page, "button#submit")
         assert result is True
-        mock_page.wait_for_selector.assert_awaited_once_with("button#submit", state="visible", timeout=10000)
+        mock_page.wait_for_selector.assert_awaited_once_with("button#submit", state="visible", timeout=config.UI_ELEMENT_TIMEOUT_MS)
         mock_page.click.assert_awaited_once_with("button#submit")
 
     @pytest.mark.asyncio

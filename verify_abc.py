@@ -20,24 +20,28 @@ from pathlib import Path
 
 import fitz
 import openpyxl
-from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
 # 复用平台共享内核，取代下方内联 to_float / load_ledger 副本
 from utils.ledger_utils import to_float, load_ledger_records
+from utils.report_utils import ColorScheme
+from utils.pdf_utils import extract_text_from_page, open_pdf
+from logger import log_console, log_error
 
 import config
 
-BASE_DIR = Path(__file__).resolve().parent
+_LOG_OP = "ABC核实"
+
 OUTPUT_DIR = config.OUTPUT_DIR
 PAYMENT_ACCOUNT_DIR = config.PAYMENT_ACCOUNT_DIR
 
-# 颜色样式
-GREEN_FILL = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
-RED_FILL = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
-YELLOW_FILL = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
-HEADER_FONT = Font(bold=True, color="FFFFFF")
-HEADER_FILL = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+# 颜色样式（统一引用 utils.report_utils.ColorScheme）
+GREEN_FILL = ColorScheme.GREEN
+RED_FILL = ColorScheme.RED
+YELLOW_FILL = ColorScheme.YELLOW
+HEADER_FONT = ColorScheme.HEADER_FONT
+HEADER_FILL = ColorScheme.HEADER_BG
 
 
 class ABCVerifier:
@@ -98,7 +102,7 @@ class ABCVerifier:
         page_categories = []
         page_texts = []
         for i in range(doc.page_count):
-            text = doc[i].get_text()
+            text = extract_text_from_page(doc, i)
             page_texts.append(text)
             cat = ABCVerifier.classify_page(text)
             page_categories.append(cat)
@@ -138,16 +142,13 @@ class ABCVerifier:
         """从PDF全文中提取所有金额数字。"""
         full_text = ""
         for i in range(doc.page_count):
-            full_text += doc[i].get_text()
+            full_text += extract_text_from_page(doc, i)
 
         amounts = set()
         for m in re.finditer(r'(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)', full_text):
-            try:
-                val = float(m.group(1).replace(",", ""))
-                if val > 0.01:
-                    amounts.add(val)
-            except ValueError:
-                pass
+            val = to_float(m.group(1))
+            if val > 0.01:
+                amounts.add(val)
 
         return sorted(amounts, reverse=True)
 
@@ -156,7 +157,7 @@ class ABCVerifier:
         """从PDF中提取可能的收款人名称（中文公司名/人名）。"""
         full_text = ""
         for i in range(doc.page_count):
-            full_text += doc[i].get_text()
+            full_text += extract_text_from_page(doc, i)
 
         payees = set()
         for m in re.finditer(r'收款人名称[:：]\s*([^\n\r]{2,50})', full_text):
@@ -301,11 +302,11 @@ class ABCVerifier:
                 merge_dir = all_dirs[0]
                 date_str = merge_dir.name.replace("最终合并PDF_", "").replace("合并PDF_", "")
             else:
-                print("❌ 未找到合并PDF目录")
+                log_error("ABC核实", "未找到合并PDF目录")
                 sys.exit(1)
 
         print(f"   合并目录: {merge_dir}")
-        print(f"\n🔍 开始逐条核实 {len(records)} 条记录...")
+        log_console(f"\n🔍 开始逐条核实 {len(records)} 条记录...", _LOG_OP)
 
         results = []
 
@@ -332,14 +333,14 @@ class ABCVerifier:
                     "overall": "❌文件缺失",
                 })
                 if i % 20 == 0 or i <= 3:
-                    print(f"{prefix} {doc_no} ❌ 文件未找到")
+                    log_error("ABC核实", f"{doc_no} 文件未找到")
                 continue
 
             pdf_path = pdf_files[0]
             file_size_kb = round(pdf_path.stat().st_size / 1024, 1)
 
             try:
-                doc = fitz.open(str(pdf_path))
+                doc = open_pdf(pdf_path)
             except Exception as e:
                 results.append({
                     "doc_no": doc_no, "project": project, "source": source,
@@ -352,7 +353,7 @@ class ABCVerifier:
                     "doc_no_match": True,
                     "overall": "❌打开失败",
                 })
-                print(f"{prefix} {doc_no} ❌ 打开失败: {e}")
+                log_error("ABC核实", f"{doc_no} 打开失败: {e}")
                 continue
 
             page_count = doc.page_count
@@ -367,7 +368,7 @@ class ABCVerifier:
             amount_detail = ""
             if amount > 0:
                 for pa in pdf_amounts:
-                    if abs(pa - amount) < 0.01:
+                    if abs(pa - amount) < config.AMOUNT_TOLERANCE:
                         amount_match = True
                         break
                 if not amount_match:
@@ -393,7 +394,7 @@ class ABCVerifier:
                     short_payee = payee[:4] if len(payee) >= 4 else payee
                     full_text = ""
                     for j in range(min(doc.page_count, 5)):
-                        full_text += doc[j].get_text()
+                        full_text += extract_text_from_page(doc, j)
                     if short_payee in full_text:
                         payee_match = True
 
@@ -460,18 +461,18 @@ class ABCVerifier:
         print("\n" + "=" * 70)
         print("  一对一核实报告 — 运行摘要")
         print("=" * 70)
-        pct = lambda n: f"{n}/{total} ({n/total*100:.1f}%)" if total > 0 else f"0/0"
+        pct = lambda n: "{n}/{total} ({n/total*100:.1f}%)" if total > 0 else "0/0"
         print(f"  总记录数:       {total}")
         print(f"  文件存在:       {pct(file_exists)}")
-        print(f"  ✅全部通过:     {pct(all_pass)}")
-        print(f"  ────────────────────────")
-        print(f"  页面顺序正确:   {pct(order_ok_cnt)}")
-        print(f"  金额一致:       {pct(amount_ok)}")
-        print(f"  收款人一致:     {pct(payee_ok)}")
-        print(f"  单据编号一致:   {pct(doc_no_ok)}")
-        print(f"  ────────────────────────")
-        print(f"  核对台账:       {excel_path.name}")
-        print(f"  耗时:           {elapsed:.1f}秒")
+        log_console(f"  ✅全部通过:     {pct(all_pass)}", _LOG_OP)
+        print("  ────────────────────────")
+        log_console(f"  页面顺序正确:   {pct(order_ok_cnt)}", _LOG_OP)
+        log_console(f"  金额一致:       {pct(amount_ok)}", _LOG_OP)
+        log_console(f"  收款人一致:     {pct(payee_ok)}", _LOG_OP)
+        log_console(f"  单据编号一致:   {pct(doc_no_ok)}", _LOG_OP)
+        print("  ────────────────────────")
+        log_console(f"  核对台账:       {excel_path.name}", _LOG_OP)
+        log_console(f"  耗时:           {elapsed:.1f}秒", _LOG_OP)
         print("=" * 70)
 
         failed = [r for r in results if r["overall"] != "✅全部通过"]
@@ -512,11 +513,11 @@ def extract_payees_from_pdf(doc: fitz.Document) -> set[str]:
     return ABCVerifier.extract_payees_from_pdf(doc)
 
 
-def generate_excel(results: list[dict], output_path: Path):
+def generate_excel(results: list[dict], output_path: Path) -> None:
     ABCVerifier.generate_excel(results, output_path)
 
 
-def main():
+def main() -> None:
     ABCVerifier().run()
 
 

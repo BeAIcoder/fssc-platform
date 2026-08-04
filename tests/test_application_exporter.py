@@ -73,17 +73,31 @@ class TestNormalizeUrl:
         assert result == "http://fssc.test.com/page"
 
     def test_relative_with_slash(self):
-        result = ApplicationExporter._normalize_url("/page/apply")
-        assert "fssc" in result
-        assert result.endswith("/page/apply")
+        # FSSC_BASE_URL 默认为空，需 mock 设置
+        import application_exporter as _ae
+        orig = _ae.FSSC_BASE_URL
+        _ae.FSSC_BASE_URL = "http://fssc.test.com"
+        try:
+            result = ApplicationExporter._normalize_url("/page/apply")
+            assert "fssc" in result
+            assert result.endswith("/page/apply")
+        finally:
+            _ae.FSSC_BASE_URL = orig
 
     def test_relative_path(self):
-        result = ApplicationExporter._normalize_url("page/apply")
-        assert "fssc" in result
-        assert result.endswith("page/apply")
+        import application_exporter as _ae
+        orig = _ae.FSSC_BASE_URL
+        _ae.FSSC_BASE_URL = "http://fssc.test.com"
+        try:
+            result = ApplicationExporter._normalize_url("page/apply")
+            assert "fssc" in result
+            assert result.endswith("page/apply")
+        finally:
+            _ae.FSSC_BASE_URL = orig
 
     def test_empty(self):
-        assert ApplicationExporter._normalize_url("") == "http://fssc.example.com/"
+        from config import FSSC_BASE_URL
+        assert ApplicationExporter._normalize_url("") == f"{FSSC_BASE_URL}/"
 
 
 class TestExtractApplyIdFromUrl:

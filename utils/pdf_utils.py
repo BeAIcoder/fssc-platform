@@ -304,5 +304,23 @@ def is_receipt_page(text: str) -> bool:
     ) if text else False
 
 
+def open_pdf(pdf_path: Path | str) -> fitz.Document:
+    """安全打开PDF文件，返回 fitz.Document 对象。
+
+    统一封装 fitz.open(str(path)) 模式，避免各处重复 str() 转换。
+    调用方负责在 finally 块中 doc.close()。
+
+    Args:
+        pdf_path: PDF文件路径（Path 或 str）
+
+    Returns:
+        打开的 fitz.Document 对象
+
+    Raises:
+        Exception: 文件无法打开时抛出
+    """
+    return fitz.open(str(pdf_path))
+
+
 # 导入re供is_receipt_page使用
 import re

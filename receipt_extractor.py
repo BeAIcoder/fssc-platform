@@ -17,11 +17,11 @@ import os
 import re
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
-from pathlib import Path
 from typing import List, Optional
 
 # 共享引擎 - 复用 receipt_cutter 的核心逻辑，消除重复代码
 from receipt_cutter import ReceiptCutter, ReceiptSlice
+from config import AMOUNT_TOLERANCE
 
 
 # ───────────────────────────── GUI 界面 ─────────────────────────────
@@ -190,7 +190,7 @@ class ReceiptExtractorGUI:
             matched = 0
             for item in self.receipts:
                 for amt in target_amounts:
-                    if abs(item.amount - amt) <= 0.01:
+                    if abs(item.amount - amt) <= AMOUNT_TOLERANCE:
                         item._matched = True
                         matched += 1
                         break
@@ -395,7 +395,7 @@ class ReceiptExtractorGUI:
         for r in self.receipts:
             matched = False
             for amt in target_amounts:
-                if abs(r.amount - amt) <= 0.01:
+                if abs(r.amount - amt) <= AMOUNT_TOLERANCE:
                     matched = True
                     break
             if not matched:
@@ -413,7 +413,7 @@ class ReceiptExtractorGUI:
                 all_items = cutter.extract_all()
                 found = None
                 for item in all_items:
-                    if abs(item.amount - r.amount) <= 0.01 and item.receipt_no == r.receipt_no:
+                    if abs(item.amount - r.amount) <= AMOUNT_TOLERANCE and item.receipt_no == r.receipt_no:
                         found = item
                         break
                 if not found:
@@ -440,8 +440,12 @@ class ReceiptExtractorGUI:
         messagebox.showinfo("完成", f"匹配的回单已保存!\n成功: {saved} 笔\n跳过: {skipped} 笔")
 
     def _open_output_dir(self):
+        import subprocess
         out_dir = os.path.dirname(self.current_pdf) if self.current_pdf else os.getcwd()
-        os.startfile(out_dir) if os.name == 'nt' else os.system(f'open "{out_dir}"')
+        if os.name == 'nt':
+            os.startfile(out_dir)
+        else:
+            subprocess.run(["open", out_dir], check=False)
 
 
 # ───────────────────────────── 命令行入口 ─────────────────────────────
@@ -459,7 +463,7 @@ def main():
     if args.gui or (not args.pdf and not args.amount):
         # 启动GUI
         root = tk.Tk()
-        app = ReceiptExtractorGUI(root)
+        ReceiptExtractorGUI(root)  # 创建GUI实例，由root.mainloop()持有引用
         root.mainloop()
         return
 
@@ -489,7 +493,7 @@ def main():
 
         for r in receipts:
             for amt in target_amounts:
-                if abs(r.amount - amt) <= 0.01:
+                if abs(r.amount - amt) <= AMOUNT_TOLERANCE:
                     out_name = r.to_filename()
                     out_path = os.path.join(out_dir, out_name)
                     counter = 1

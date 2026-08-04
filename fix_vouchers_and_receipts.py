@@ -14,21 +14,22 @@
 import hashlib
 import json
 import re
-import shutil
-import sys
 from datetime import datetime
 from pathlib import Path
 
 import fitz
 import openpyxl
-from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
-from utils.voucher_utils import normalize_voucher_no
-from utils.ledger_utils import load_ledger_records, build_doc_no_index
+from utils.ledger_utils import load_ledger_records, build_doc_no_index, to_float, safe_filename
+from utils.report_utils import ColorScheme
+from utils.pdf_utils import extract_text_from_page, open_pdf
+from logger import log_console, log_error
 
 import config
 
-BASE_DIR = Path(__file__).resolve().parent
+_LOG_OP = "凭证修正"
+
 OUTPUT_DIR = config.OUTPUT_DIR
 PAYMENT_ACCOUNT_DIR = config.PAYMENT_ACCOUNT_DIR
 
@@ -44,11 +45,11 @@ SOURCE_DIRS = {
     "茶溪": OUTPUT_DIR / "茶溪_合并PDF",
 }
 
-GREEN = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
-RED = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
-YELLOW = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
-HDR = Font(bold=True, color="FFFFFF")
-HDR_BG = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+GREEN = ColorScheme.GREEN
+RED = ColorScheme.RED
+YELLOW = ColorScheme.YELLOW
+HDR = ColorScheme.HEADER_FONT
+HDR_BG = ColorScheme.HEADER_BG
 
 
 class VoucherFixer:
@@ -112,7 +113,7 @@ class VoucherFixer:
                         try:
                             vn = f"记-{int(float(lv))}"
                         except Exception as e:
-                            print(f"  ⚠️ 解析凭证号失败 '{lv}': {e}")
+                            log_error("解析凭证号", e)
                 idx[doc] = {
                     "book": item.get("账簿简称", ""),
                     "period": item.get("期间", ""),
@@ -166,7 +167,7 @@ class VoucherFixer:
         seen_receipt_nos = set()
 
         for i in range(doc.page_count):
-            text = doc[i].get_text()
+            text = extract_text_from_page(doc, i)
 
             # 判断是否为回单页
             is_receipt = bool(re.search(r'回单|付款回单|收付款业务回单', text))
@@ -219,9 +220,9 @@ class VoucherFixer:
 
             # 1. 凭证页（如果提供）— 去重
             if voucher_pdf and voucher_pdf.exists():
-                src = fitz.open(str(voucher_pdf))
+                src = open_pdf(voucher_pdf)
                 for pi in range(src.page_count):
-                    text = src[pi].get_text().strip()
+                    text = extract_text_from_page(src, pi).strip()
                     fp = hashlib.sha256(text[:500].encode()).hexdigest() if text else ""
                     if fp and fp in seen_hashes:
                         continue  # 跳过重复凭证页
@@ -231,18 +232,18 @@ class VoucherFixer:
                 src.close()
 
             # 2. 源PDF（去重回单）
-            src = fitz.open(str(source_pdf))
+            src = open_pdf(source_pdf)
             keep_pages = self.dedup_receipt_pages(src, bank_type)
 
             # 中行额外筛选：只保留金额与台账匹配的回单页
             if bank_type == "BOC" and ledger_amount > 0:
                 filtered_keep = []
                 for idx in keep_pages:
-                    text = src[idx].get_text()
+                    text = extract_text_from_page(src, idx)
                     is_receipt = bool(re.search(r'回单|付款回单|收付款业务回单', text))
                     if is_receipt:
                         amounts = re.findall(r'(?:金额|付款金额|交易金额).*?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)', text)
-                        page_amounts = [float(a.replace(",", "")) for a in amounts]
+                        page_amounts = [to_float(a) for a in amounts]
                         matched = any(abs(a - ledger_amount) <= ledger_amount * 0.01
                                       for a in page_amounts if a > 0)
                         if matched or not amounts:
@@ -253,7 +254,7 @@ class VoucherFixer:
 
             # 插入保留的页面 — 全局去重
             for idx in keep_pages:
-                text = src[idx].get_text().strip()
+                text = extract_text_from_page(src, idx).strip()
                 fp = hashlib.sha256(text[:500].encode()).hexdigest() if text else ""
                 if fp and fp in seen_hashes:
                     continue  # 跳过与已插入页面重复的页
@@ -271,27 +272,20 @@ class VoucherFixer:
             out.close()
             return True
         except Exception as e:
-            print(f"  ❌ 合并失败: {e}")
+            log_console(f"  ❌ 合并失败: {e}", _LOG_OP)
             return False
 
     # ── 工具 ──
 
     @staticmethod
     def tof(val) -> float:
-        try:
-            if val is None:
-                return 0.0
-            if isinstance(val, (int, float)):
-                return float(val)
-            return float(str(val).replace(",", "").replace("元", "").strip())
-        except Exception as e:
-            print(f"  ⚠️ 数值转换失败 '{val}': {e}")
-            return 0.0
+        """安全金额转换（委托给 utils.ledger_utils.to_float）"""
+        return to_float(val)
 
     @staticmethod
     def sf(name: str, mx: int = 30) -> str:
-        name = re.sub(r'[\\/:*?"<>|]', '_', name)
-        return name[:mx] if len(name) > mx else name
+        """清理文件名非法字符（委托给 utils.ledger_utils.safe_filename）"""
+        return safe_filename(name, mx)
 
     # ── Excel 输出 ──
 
@@ -433,7 +427,7 @@ class VoucherFixer:
             ok = self.merge_pdfs(src_pdf, vpdf, dpath, bt, amt)
             pc = 0
             if ok:
-                doc = fitz.open(str(dpath))
+                doc = open_pdf(dpath)
                 pc = doc.page_count
                 doc.close()
 
@@ -471,7 +465,7 @@ class VoucherFixer:
         print("=" * 70)
         print(f"  总记录数:       {t}")
         print(f"  凭证补充:       {stats['v_ok']}/{t} ({stats['v_ok']/t*100:.1f}%)")
-        print(f"  回单去重(CCB):  {stats['receipt_dedup']}条")
+        log_console(f"  回单去重(CCB):  {stats['receipt_dedup']}条", _LOG_OP)
         print(f"  中行筛选(BOC):  {stats['boc_filter']}条")
         print(f"  输出目录:       {dest}")
         print("=" * 70)
@@ -519,7 +513,7 @@ def gen_xls(results: list[dict], path: Path, stats: dict, total: int) -> None:
     VoucherFixer.gen_xls(results, path, stats, total)
 
 
-def main():
+def main() -> None:
     VoucherFixer().run()
 
 

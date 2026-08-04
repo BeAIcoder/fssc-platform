@@ -2,6 +2,7 @@ import os
 import time
 import functools
 import logging
+from typing import Any, Callable
 from config import LOG_DIR
 
 
@@ -56,30 +57,43 @@ def setup_logger(name: str = "automation") -> logging.Logger:
 logger = setup_logger()
 
 
-def log_operation(operation: str, detail: str = ""):
+def log_operation(operation: str, detail: str = "") -> None:
     msg = f"操作: {operation}"
     if detail:
         msg += f" | 详情: {detail}"
     logger.info(msg)
 
 
-def log_error(operation: str, error: Exception | str):
+def log_console(msg: str = "", operation: str = "") -> None:
+    """同时输出到控制台和日志文件。
+
+    非空 msg 时 print + log_operation；空 msg 时只 print 空行。
+    替代各模块中重复定义的 _log() 辅助函数。
+    """
+    if msg:
+        print(msg)
+        log_operation(operation, msg)
+    else:
+        print()
+
+
+def log_error(operation: str, error: Exception | str) -> None:
     msg = f"操作: {operation} | 错误: {error}"
     logger.error(msg, exc_info=isinstance(error, Exception))
 
 
-def log_audit(action: str, target: str, result: str = "成功"):
+def log_audit(action: str, target: str, result: str = "成功") -> None:
     msg = f"审计 | 动作: {action} | 对象: {target} | 结果: {result}"
     logger.info(msg)
 
 
-def log_performance(func):
+def log_performance(func: Callable) -> Callable:
     """装饰器：记录异步函数的执行时间。
 
     仅在 PERFORMANCE_TRACKING=1 时启用。
     """
     @functools.wraps(func)
-    async def wrapper(*args, **kwargs):
+    async def wrapper(*args, **kwargs) -> Any:
         if not os.getenv("PERFORMANCE_TRACKING", "0") == "1":
             return await func(*args, **kwargs)
         start = time.perf_counter()

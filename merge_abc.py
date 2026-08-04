@@ -16,7 +16,6 @@ ABC三系统联动合并脚本
 """
 
 import json
-import os
 import re
 import sys
 import hashlib
@@ -27,12 +26,14 @@ from pathlib import Path
 
 import fitz  # PyMuPDF
 import openpyxl
-from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
 # 复用平台共享内核（utils/*），取代下方内联副本，避免重复实现漂移
-from utils.ledger_utils import to_float, load_ledger_records
-from utils.pdf_utils import merge_pdfs as merge_files_to_pdf
+from utils.ledger_utils import to_float, load_ledger_records, safe_filename
+from utils.pdf_utils import merge_pdfs as merge_files_to_pdf, extract_text_from_page, open_pdf
+from utils.report_utils import ColorScheme
+from logger import log_console, log_error
 
 import config
 
@@ -80,6 +81,10 @@ APPROVAL_PAGE_KEYWORDS = [
     "审批人", "审批结果", "审批时间", "审批完成",
     "财务共享", "批准", "已通过", "初核",
 ]
+
+
+# 模块级日志标签
+_LOG_OP = "ABC合并"
 
 
 class ABCMerger:
@@ -134,11 +139,8 @@ class ABCMerger:
 
     @staticmethod
     def safe_filename(name: str, max_len: int = 30) -> str:
-        """清理文件名中的非法字符，截断超长字符串。"""
-        name = re.sub(r'[\\/:*?"<>|]', '_', name)
-        if len(name) > max_len:
-            name = name[:max_len]
-        return name
+        """清理文件名非法字符（委托给 utils.ledger_utils.safe_filename）。"""
+        return safe_filename(name, max_len)
 
     @staticmethod
     def classify_file(filename: str, doc_no: str) -> str:
@@ -203,7 +205,7 @@ class ABCMerger:
     def build_bip_match_index(self) -> dict:
         """构建 BIP 凭证匹配索引: {单据编号 → match_info}"""
         if not self.bip_match_json.exists():
-            print(f"⚠️ BIP匹配结果不存在: {self.bip_match_json}")
+            log_error("ABC合并", f"BIP匹配结果不存在: {self.bip_match_json}")
             return {}
 
         with open(self.bip_match_json, "r", encoding="utf-8") as f:
@@ -259,7 +261,7 @@ class ABCMerger:
     def build_receipt_match_index(self) -> dict:
         """构建银行回单匹配索引: {单据编号 → receipt_info}"""
         if not self.receipt_match_json.exists():
-            print(f"⚠️ 回单匹配结果不存在: {self.receipt_match_json}")
+            log_error("ABC合并", f"回单匹配结果不存在: {self.receipt_match_json}")
             return {}
 
         with open(self.receipt_match_json, "r", encoding="utf-8") as f:
@@ -376,7 +378,8 @@ class ABCMerger:
                     try:
                         with open(f, "rb") as fh:
                             head = fh.read(256)
-                    except Exception:
+                    except Exception as e:
+                        log_error("读取回单文件头部失败", e)
                         head = b""
                     key = (size, head)
                     if key in seen_content:
@@ -436,14 +439,6 @@ class ABCMerger:
     # ── print_ 文件拆分 ──
 
     @staticmethod
-    def _page_text(doc: fitz.Document, page_index: int) -> str:
-        """安全提取页面文本。"""
-        try:
-            return doc[page_index].get_text() or ""
-        except Exception:
-            return ""
-
-    @staticmethod
     def _is_payment_page(text: str) -> bool:
         """判断页面是否为付款单主体页（首行含付款单/报销单标题）。"""
         if not text:
@@ -500,9 +495,9 @@ class ABCMerger:
         返回 (payment_pdf, approval_pdf)，任一为空则对应位置为 None。
         """
         try:
-            doc = fitz.open(str(print_pdf))
+            doc = open_pdf(print_pdf)
         except Exception as e:
-            print(f"  ⚠️ 无法打开 print_ 文件 {print_pdf.name}: {e}")
+            log_error("打开print_文件", e)
             return None, None
 
         if doc.page_count == 0:
@@ -520,13 +515,13 @@ class ABCMerger:
         payment_pdf = tmp_dir / f"{stem}_payment.pdf"
         try:
             out = fitz.open()
-            src = fitz.open(str(print_pdf))
+            src = open_pdf(print_pdf)
             out.insert_pdf(src, from_page=0, to_page=0)
             out.save(str(payment_pdf))
             out.close()
             src.close()
         except Exception as e:
-            print(f"  ⚠️ 拆分付款单失败 {print_pdf.name}: {e}")
+            log_error("拆分付款单", e)
             payment_pdf = None
 
         # P2+ → APPROVAL（单页时用原始文件作为APPROVAL）
@@ -534,14 +529,14 @@ class ABCMerger:
             approval_pdf = tmp_dir / f"{stem}_approval.pdf"
             try:
                 out = fitz.open()
-                src = fitz.open(str(print_pdf))
+                src = open_pdf(print_pdf)
                 for idx in range(1, pc):
                     out.insert_pdf(src, from_page=idx, to_page=idx)
                 out.save(str(approval_pdf))
                 out.close()
                 src.close()
             except Exception as e:
-                print(f"  ⚠️ 拆分审批流程失败 {print_pdf.name}: {e}")
+                log_error("拆分审批流程", e)
                 approval_pdf = None
         else:
             # 单页：原始文件整体也作为APPROVAL（P1同时是付款单和审批记录）
@@ -631,7 +626,7 @@ class ABCMerger:
                     if result["VOUCHER"]:
                         continue
                     if not self._validate_records_voucher(f.name, bip_match):
-                        print(f"\n  ⚠️ records凭证文件不匹配BIP，已丢弃: {f.name}")
+                        log_error("records凭证验证", f"不匹配BIP，已丢弃: {f.name}")
                         continue
                     result["VOUCHER"].append(f)
                     continue
@@ -658,20 +653,20 @@ class ABCMerger:
             pay_hashes = set()
             for pf in result["PAYMENT"]:
                 try:
-                    d = fitz.open(str(pf))
-                    pay_hashes.add(hashlib.sha256((d[0].get_text() or "")[:500].encode()).hexdigest())
+                    d = open_pdf(pf)
+                    pay_hashes.add(hashlib.sha256((extract_text_from_page(d, 0))[:500].encode()).hexdigest())
                     d.close()
-                except Exception as e: print(f"  ⚠️ 计算PAYMENT哈希失败: {e}")
+                except Exception as e: log_error("计算PAYMENT哈希", e)
             deduped = []
             for af in result["APPROVAL"]:
                 keep = True
                 try:
-                    d = fitz.open(str(af))
-                    ah = hashlib.sha256((d[0].get_text() or "")[:500].encode()).hexdigest()
+                    d = open_pdf(af)
+                    ah = hashlib.sha256((extract_text_from_page(d, 0))[:500].encode()).hexdigest()
                     d.close()
                     if ah in pay_hashes:
                         keep = False  # 首页与PAYMENT相同→重复
-                except Exception as e: print(f"  ⚠️ 计算APPROVAL哈希失败: {e}")
+                except Exception as e: log_error("计算APPROVAL哈希", e)
                 if keep:
                     deduped.append(af)
             result["APPROVAL"] = deduped
@@ -683,19 +678,20 @@ class ABCMerger:
             pay_hashes = set()
             for pf in result["PAYMENT"]:
                 try:
-                    d = fitz.open(str(pf))
-                    pay_hashes.add(hashlib.sha256((d[0].get_text() or "")[:500].encode()).hexdigest())
+                    d = open_pdf(pf)
+                    pay_hashes.add(hashlib.sha256((extract_text_from_page(d, 0))[:500].encode()).hexdigest())
                     d.close()
-                except Exception as e: print(f"  ⚠️ 计算PAYMENT哈希失败(records): {e}")
+                except Exception as e: log_error("计算PAYMENT哈希(records)", e)
             # 第二轮: 检查APPROVAL内部重复 + 移除与PAYMENT相同的
             deduped2 = []
             seen_app_hashes = set()
             for af in result["APPROVAL"]:
                 try:
-                    d = fitz.open(str(af))
-                    ah = hashlib.sha256((d[0].get_text() or "")[:500].encode()).hexdigest()
+                    d = open_pdf(af)
+                    ah = hashlib.sha256((extract_text_from_page(d, 0))[:500].encode()).hexdigest()
                     d.close()
-                except Exception:
+                except Exception as e:
+                    log_error("计算APPROVAL哈希失败(records)", e)
                     ah = ""
                 if ah in pay_hashes or ah in seen_app_hashes:
                     continue
@@ -724,11 +720,12 @@ class ABCMerger:
                 fingerprints = []
                 for f in files:
                     try:
-                        d = fitz.open(str(f))
-                        text = (d[0].get_text() or "")[:400]
+                        d = open_pdf(f)
+                        text = (extract_text_from_page(d, 0))[:400]
                         d.close()
                         fps = (hashlib.md5(text.encode()).hexdigest(), f.stat().st_size, f)
-                    except Exception:
+                    except Exception as e:
+                        log_error("计算文件指纹失败", e)
                         fps = ("", 0, f)
                     fingerprints.append(fps)
                 groups = defaultdict(list)
@@ -750,10 +747,11 @@ class ABCMerger:
             result["PAYMENT"] = []
             for f in original_payment:
                 try:
-                    doc = fitz.open(str(f))
+                    doc = open_pdf(f)
                     pc = doc.page_count
                     doc.close()
-                except Exception:
+                except Exception as e:
+                    log_error("读取付款单页数失败", e)
                     pc = 1
 
                 if pc > 1:
@@ -785,11 +783,11 @@ class ABCMerger:
                 else:
                     # 有v5付款单 → 只取P2+审批页，丢弃P1(避免付款单重复)
                     try:
-                        doc = fitz.open(str(print_pdf))
+                        doc = open_pdf(print_pdf)
                         pc = doc.page_count
                         doc.close()
                     except Exception as e:
-                        print(f"  ⚠️ 打开print_文件失败 {print_pdf}: {e}")
+                        log_error("打开print_文件(最终去重)", e)
                         pc = 1
                     if pc > 1:
                         _, approval_pdf = self.split_print_pdf(print_pdf)
@@ -805,23 +803,23 @@ class ABCMerger:
             pay_hashes = set()
             for pf in result["PAYMENT"]:
                 try:
-                    d = fitz.open(str(pf))
-                    text = (d[0].get_text() or "")[:800]
+                    d = open_pdf(pf)
+                    text = (extract_text_from_page(d, 0))[:800]
                     d.close()
                     if text.strip():
                         pay_hashes.add(hashlib.sha256(text.encode()).hexdigest())
-                except Exception as e: print(f"  ⚠️ 计算PAYMENT哈希失败(最终去重): {e}")
+                except Exception as e: log_error("计算PAYMENT哈希(最终去重)", e)
             deduped_app = []
             for af in result["APPROVAL"]:
                 keep = True
                 try:
-                    d = fitz.open(str(af))
-                    text = (d[0].get_text() or "")[:800]
+                    d = open_pdf(af)
+                    text = (extract_text_from_page(d, 0))[:800]
                     d.close()
                     if text.strip() and hashlib.sha256(text.encode()).hexdigest() in pay_hashes:
                         # 只去重首页内容完全相同的(单页print_的payment+approval是同一文件→保留)
                             keep = False
-                except Exception as e: print(f"  ⚠️ 计算APPROVAL哈希失败(最终去重): {e}")
+                except Exception as e: log_error("计算APPROVAL哈希(最终去重)", e)
                 if keep:
                     deduped_app.append(af)
             if deduped_app:  # 去重后为空才不加，否则保留
@@ -840,15 +838,16 @@ class ABCMerger:
             for f in result["INVOICE"]:
                 keep_file = False
                 try:
-                    d = fitz.open(str(f))
+                    d = open_pdf(f)
                     for pi in range(d.page_count):
-                        pt = (d[pi].get_text() or "").strip()
+                        pt = (extract_text_from_page(d, pi)).strip()
                         ph = hashlib.sha256(pt.encode()).hexdigest() if pt else None
                         if ph and ph not in seen_pages:
                             seen_pages.add(ph)
                             keep_file = True  # 至少有一页是新的
                     d.close()
-                except Exception:
+                except Exception as e:
+                    log_error("读取发票页面失败", e)
                     keep_file = True  # 损坏的文件保留
                 if keep_file:
                     deduped.append(f)
@@ -875,8 +874,8 @@ class ABCMerger:
             "合并文件名", "合并页数", "合并状态", "备注",
         ]
 
-        header_font = Font(bold=True, color="FFFFFF")
-        header_fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+        header_font = ColorScheme.HEADER_FONT
+        header_fill = ColorScheme.HEADER_BG
         for col, h in enumerate(headers, 1):
             cell = ws.cell(row=1, column=col, value=h)
             cell.font = header_font
@@ -885,9 +884,9 @@ class ABCMerger:
 
         result_map = {r["单据编号"]: r for r in results}
 
-        green_fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
-        red_fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
-        yellow_fill = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
+        green_fill = ColorScheme.GREEN
+        red_fill = ColorScheme.RED
+        yellow_fill = ColorScheme.YELLOW
 
         row_num = 2
         for record in records:
@@ -992,7 +991,7 @@ class ABCMerger:
         print(f"   台账记录: {len(records)} 条")
 
         if not records:
-            print("❌ 未找到台账记录，请检查 paymentAccount/ 目录")
+            log_error("ABC合并", "未找到台账记录，请检查 paymentAccount/ 目录")
             sys.exit(1)
 
         # 2. 加载匹配索引
@@ -1008,7 +1007,7 @@ class ABCMerger:
         print(f"\n📁 输出目录: {output_dir}")
 
         # 4. 逐条处理
-        print(f"\n⚙️ 开始处理 {len(records)} 条记录...")
+        log_console(f"\n⚙️ 开始处理 {len(records)} 条记录...", _LOG_OP)
         results = []
 
         for i, record in enumerate(records, 1):
@@ -1082,11 +1081,11 @@ class ABCMerger:
                 else:
                     merge_status = "❌失败"
                     pages = 0
-                    print(f" → ❌ 合并失败")
+                    log_console(" → ❌ 合并失败", _LOG_OP)
             else:
                 merge_status = "❌无文件"
                 pages = 0
-                print(f" → ❌ 无文件可合并")
+                log_console(" → ❌ 无文件可合并", _LOG_OP)
 
             results.append({
                 "单据编号": doc_no,
@@ -1120,18 +1119,18 @@ class ABCMerger:
         approval_ok = sum(1 for r in results if r["approval_status"] == "✅")
 
         print("\n" + "=" * 60)
-        print("  合并完成 - 运行摘要")
+        log_console("  合并完成 - 运行摘要", _LOG_OP)
         print("=" * 60)
         print(f"  总记录数:     {total}")
         print(f"  ✅ 完整合并:  {complete}")
         print(f"  ⚠️ 部分缺失:  {partial}")
-        print(f"  ❌ 失败:      {failed}")
-        print(f"  ────────────────────────")
+        log_console(f"  ❌ 失败:      {failed}", _LOG_OP)
+        print("  ────────────────────────")
         print(f"  凭证覆盖:     {voucher_ok}/{total} ({voucher_ok / total * 100:.1f}%)")
         print(f"  回单覆盖:     {receipt_ok}/{total} ({receipt_ok / total * 100:.1f}%)")
         print(f"  付款单覆盖:   {payment_ok}/{total} ({payment_ok / total * 100:.1f}%)")
         print(f"  审批流程覆盖: {approval_ok}/{total} ({approval_ok / total * 100:.1f}%)")
-        print(f"  ────────────────────────")
+        print("  ────────────────────────")
         print(f"  输出目录: {output_dir}")
         print(f"  校验台账: {excel_path.name}")
         print(f"  耗时: {elapsed:.1f}秒")
@@ -1140,11 +1139,7 @@ class ABCMerger:
 
 # ── 向后兼容：模块级函数别名 ──
 # 保留旧式 from merge_abc import classify_file 等调用方式可用
-
-def safe_filename(name: str, max_len: int = 30) -> str:
-    """向后兼容模块级函数，委托给 ABCMerger.safe_filename。"""
-    return ABCMerger.safe_filename(name, max_len)
-
+# safe_filename 已统一引用 utils.ledger_utils.safe_filename（模块级可直接 import）
 
 def classify_file(filename: str, doc_no: str) -> str:
     """向后兼容模块级函数，委托给 ABCMerger.classify_file。"""

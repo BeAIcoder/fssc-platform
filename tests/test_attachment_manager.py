@@ -48,9 +48,16 @@ from application_exporter import ApplicationExporter  # noqa: E402
 from attachment_manager import AttachmentManager  # noqa: E402
 
 # 恢复原始模块状态，避免污染其他测试
+# 关键：如果原始模块不存在（_saved 为 None），需要重新导入真实模块
 for _mod in _mock_targets:
     if _saved[_mod] is None:
         sys.modules.pop(_mod, None)
+        # 重新导入真实模块（config/logger 等被其他测试依赖）
+        import importlib
+        try:
+            importlib.import_module(_mod)
+        except ImportError:
+            pass  # 某些模块（如 playwright）可能不可用，保留为空
     else:
         sys.modules[_mod] = _saved[_mod]
 
@@ -154,13 +161,19 @@ class TestNormalizeUrl:
 
     def test_normalize_url_relative_slash(self):
         """验证以 / 开头的相对 URL 转换为绝对 URL。"""
-        result = ApplicationExporter._normalize_url("/page/apply?id=1")
-        assert result == "http://fssc.example.com/page/apply?id=1"
+        # ApplicationExporter 在导入时缓存了 FSSC_BASE_URL，
+        # 使用动态获取的值确保与实际配置一致
+        import application_exporter as _ae
+        base = _ae.FSSC_BASE_URL
+        result = _ae.ApplicationExporter._normalize_url("/page/apply?id=1")
+        assert result == f"{base}/page/apply?id=1"
 
     def test_normalize_url_relative_no_slash(self):
         """验证不以 / 开头的相对 URL 转换为绝对 URL。"""
-        result = ApplicationExporter._normalize_url("page/apply?id=1")
-        assert result == "http://fssc.example.com/page/apply?id=1"
+        import application_exporter as _ae
+        base = _ae.FSSC_BASE_URL
+        result = _ae.ApplicationExporter._normalize_url("page/apply?id=1")
+        assert result == f"{base}/page/apply?id=1"
 
 
 class TestClassifyFileType:

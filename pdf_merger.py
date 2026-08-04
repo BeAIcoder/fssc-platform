@@ -30,7 +30,8 @@ class PDFMerger:
             reportlab 是否已安装。
         """
         try:
-            import reportlab  # noqa: F401
+            import reportlab  # type: ignore[import-unused] — 检查是否安装
+            assert reportlab  # 确保引用，避免pyflakes误报
 
             return True
         except ImportError:

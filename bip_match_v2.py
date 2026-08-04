@@ -25,7 +25,6 @@
 
 import json
 import sys
-import glob
 from pathlib import Path
 from datetime import datetime
 from itertools import combinations
@@ -33,7 +32,17 @@ from itertools import combinations
 import pandas as pd
 
 import config
+from config import (
+    CODE_TO_BOOK_SHORT as _CODE_TO_BOOK,
+    PROJECT_TO_BOOK_SHORT as _PROJECT_TO_BOOK,
+    BOOK_SHORT_TO_FULL as _BOOK_SHORT_TO_FULL,
+    BOOK_FULL_TO_SHORT as _BOOK_FULL_TO_SHORT,
+)
 from utils.text_utils import normalize_company_name
+from utils.ledger_utils import to_float
+from logger import log_console, log_error
+
+_LOG_OP = "BIP匹配"
 
 
 class BipMatchEngine:
@@ -42,21 +51,11 @@ class BipMatchEngine:
     将12个顶层函数封装为类方法，match_one_voucher 拆分为 L1-L4b 子方法。
     """
 
-    # ── 账簿映射 ──
-    CODE_TO_BOOK = {"90001": "金湾", "90002": "茶溪", "90000": "示例", "90003": "园洲"}
-    PROJECT_TO_BOOK = {
-        "金湾": "金湾",
-        "茶溪": "茶溪",
-        "示例综合项目": "示例",
-        "园洲": "园洲",
-    }
-    BOOK_SHORT_TO_FULL = {
-        "金湾": "金湾广场项目",
-        "茶溪": "茶溪商业街项目",
-        "示例": "示例商业管理有限公司",
-        "园洲": "园洲商务中心项目",
-    }
-    BOOK_FULL_TO_SHORT = {v: k for k, v in BOOK_SHORT_TO_FULL.items()}
+    # ── 账簿映射（统一引用 config 单一数据源） ──
+    CODE_TO_BOOK = _CODE_TO_BOOK
+    PROJECT_TO_BOOK = _PROJECT_TO_BOOK
+    BOOK_SHORT_TO_FULL = _BOOK_SHORT_TO_FULL
+    BOOK_FULL_TO_SHORT = _BOOK_FULL_TO_SHORT
 
     # ── 摘要关键词分类 ──
     SUMMARY_KEYWORDS = {
@@ -105,16 +104,8 @@ class BipMatchEngine:
 
     @staticmethod
     def parse_amount(val) -> float:
-        """安全解析金额字符串"""
-        if val is None:
-            return 0.0
-        s = str(val).strip().replace(",", "").replace("¥", "").replace(" ", "")
-        if not s or s == "nan":
-            return 0.0
-        try:
-            return float(s)
-        except (ValueError, TypeError):
-            return 0.0
+        """安全解析金额字符串（委托给 utils.ledger_utils.to_float）"""
+        return to_float(val)
 
     def bip_row_amount(self, row) -> float:
         """取BIP行的金额 = max(abs(借方), abs(贷方))"""
@@ -193,7 +184,7 @@ class BipMatchEngine:
         all_records = []
         for fpath, source_label in files:
             if not fpath or not fpath.exists():
-                print(f"  ⚠️ 文件不存在: {fpath}")
+                log_error("BIP台账读取", f"文件不存在: {fpath}")
                 continue
 
             raw = pd.read_excel(fpath, header=None, dtype=str)
@@ -226,7 +217,7 @@ class BipMatchEngine:
                 if "小计" in doc_no or "合计" in doc_no:
                     continue
 
-                def get_cell(col_name):
+                def get_cell(col_name) -> str:
                     ci = col_map.get(col_name, -1)
                     if ci < 0:
                         return ""
@@ -253,11 +244,11 @@ class BipMatchEngine:
                             book_short = bs
                             break
 
-                amount = self.parse_amount(get_cell("付款金额(元)") or get_cell("付款金额"))
+                amount = self.parse_amount(get_cell("申请付款金额") or get_cell("付款金额(元)") or get_cell("付款金额"))
 
                 all_records.append({
                     "单据编号": doc_no,
-                    "收款人": get_cell("收款人"),
+                    "收款人": get_cell("付款对象名称") or get_cell("收款人"),
                     "付款金额": amount,
                     "入账日期": entry_date,
                     "会计凭证号": voucher_int,
@@ -340,24 +331,34 @@ class BipMatchEngine:
         }
 
     def _match_L1(self, record: dict, ctx: dict) -> dict | None:
-        """Level 1: 凭证号 + 金额 双重验证"""
+        """Level 1: 凭证号 + 金额 双重验证
+
+        先在同期间行中搜索，未命中则跨期间搜索全表（兼容 BIP 导出期间与台账不一致的情况）。
+        """
         period_rows = ctx["period_rows"]
+        df = ctx["df"]
         ledger_voucher_no = ctx["ledger_voucher_no"]
         ledger_amount = ctx["ledger_amount"]
         book_full = ctx["book_full"]
         book_short = ctx["book_short"]
         period = ctx["period"]
 
+        # 先在同期间行中搜索
         candidates_l1 = period_rows[period_rows["凭证号"] == ledger_voucher_no]
+        # 同期间未命中 → 跨期间搜索全表
+        if candidates_l1.empty:
+            candidates_l1 = df[df["凭证号"] == ledger_voucher_no]
+
         for _, row in candidates_l1.iterrows():
             bip_amt = self.bip_row_amount(row)
             if self.amount_match(bip_amt, ledger_amount):
+                bip_period = str(row.get("期间", period))
                 return {
                     "匹配级别": "L1_凭证号+金额",
                     "置信度": "高",
                     "BIP凭证号": ledger_voucher_no,
                     "BIP凭证号_修正": None,
-                    "BIP期间": period,
+                    "BIP期间": bip_period,
                     "BIP凭证日期": str(row.get("凭证日期", "")),
                     "BIP账簿": book_full,
                     "BIP账簿简称": book_short,
@@ -370,8 +371,12 @@ class BipMatchEngine:
         return None
 
     def _match_L2(self, record: dict, ctx: dict) -> dict | None:
-        """Level 2: 精确金额匹配 (凭证号可能错误)"""
+        """Level 2: 精确金额匹配 (凭证号可能错误)
+
+        先在同期间行中搜索，未命中则跨期间搜索全表。
+        """
         period_rows = ctx["period_rows"]
+        df = ctx["df"]
         ledger_voucher_no = ctx["ledger_voucher_no"]
         ledger_amount = ctx["ledger_amount"]
         book_full = ctx["book_full"]
@@ -379,10 +384,19 @@ class BipMatchEngine:
         period = ctx["period"]
 
         amount_hits = []
-        for _, row in period_rows.iterrows():
+        # 先在同期间搜索
+        search_rows = period_rows
+        for _, row in search_rows.iterrows():
             bip_amt = self.bip_row_amount(row)
             if self.amount_match(bip_amt, ledger_amount):
                 amount_hits.append(row)
+        # 同期间未命中 → 跨期间搜索全表
+        if not amount_hits:
+            search_rows = df
+            for _, row in search_rows.iterrows():
+                bip_amt = self.bip_row_amount(row)
+                if self.amount_match(bip_amt, ledger_amount):
+                    amount_hits.append(row)
 
         if len(amount_hits) == 1:
             row = amount_hits[0]
@@ -731,7 +745,7 @@ class BipMatchEngine:
                 print(f"  {status_icon} {record['单据编号']} | {book_short}/{record['期间']}/{record['会计凭证号']} "
                       f"→ {bip_vno} | 台账¥{record['付款金额']:,.2f} BIP¥{bip_amt:,.2f} | {level} | {entry['摘要分类']}")
 
-            print(f"  [{book_short}] 处理 {count} 条")
+            log_console(f"  [{book_short}] 处理 {count} 条", _LOG_OP)
 
         # 统计
         stats = {
@@ -760,7 +774,7 @@ class BipMatchEngine:
             "match_time": datetime.now().isoformat(),
         }
 
-    def diff_with_old_match(self, new_result: dict):
+    def diff_with_old_match(self, new_result: dict) -> dict:
         """与旧match.json对比差异"""
         if not self.old_match_file.exists():
             print("  旧match.json不存在，跳过对比")
@@ -793,7 +807,7 @@ class BipMatchEngine:
                 })
 
         print(f"\n{'='*70}")
-        print(f"  与旧match.json对比")
+        print("  与旧match.json对比")
         print(f"{'='*70}")
         print(f"  旧匹配数: {len(old_matched)}")
         print(f"  新匹配数: {len(new_by_doc)}")
@@ -801,7 +815,7 @@ class BipMatchEngine:
         print(f"  新增: {len([c for c in changes if c['类型'] == '新增'])}")
 
         if changes:
-            print(f"\n  变更明细:")
+            print("\n  变更明细:")
             for c in changes[:30]:
                 if c["类型"] == "凭证号变更":
                     print(f"    {c['单据编号']} | {c['旧凭证号']} → {c['新凭证号']} "
@@ -815,7 +829,7 @@ class BipMatchEngine:
     #  主函数
     # ════════════════════════════════════════════════════════════════════
 
-    def main(self):
+    def main(self) -> None:
         test_one = "--test-one" in sys.argv
         book_filter = None
         do_diff = "--diff" in sys.argv
@@ -845,16 +859,16 @@ class BipMatchEngine:
         # 汇总
         s = result["stats"]
         print(f"\n{'='*70}")
-        print(f"  匹配结果汇总")
+        log_console("  匹配结果汇总", _LOG_OP)
         print(f"{'='*70}")
-        print(f"  总记录数:   {s['total']}")
-        print(f"  ✅ L1 凭证号+金额:  {s['L1_exact']}")
-        print(f"  🔧 L2 金额修正:    {s['L2_amount_fix']}")
-        print(f"  🔎 L3 摘要消歧:    {s['L3_summary_disambig']}")
-        print(f"  📦 L4 拆单配对:    {s['L4_partial']}")
-        print(f"  🔄 L4b 跨期间:     {s['L4b_cross_period']}")
-        print(f"  ❌ 未匹配:         {s['unmatched']}")
-        print(f"\n  摘要分类分布:")
+        log_console(f"  总记录数:   {s['total']}", _LOG_OP)
+        log_console(f"  ✅ L1 凭证号+金额:  {s['L1_exact']}", _LOG_OP)
+        log_console(f"  🔧 L2 金额修正:    {s['L2_amount_fix']}", _LOG_OP)
+        log_console(f"  🔎 L3 摘要消歧:    {s['L3_summary_disambig']}", _LOG_OP)
+        log_console(f"  📦 L4 拆单配对:    {s['L4_partial']}", _LOG_OP)
+        log_console(f"  🔄 L4b 跨期间:     {s['L4b_cross_period']}", _LOG_OP)
+        log_console(f"  ❌ 未匹配:         {s['unmatched']}", _LOG_OP)
+        print("\n  摘要分类分布:")
         for cat, cnt in sorted(s.get("by_category", {}).items(), key=lambda x: -x[1]):
             print(f"    {cat}: {cnt}")
 

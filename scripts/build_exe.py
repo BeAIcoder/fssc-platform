@@ -46,7 +46,8 @@ def main():
 
     # Step 0: 检查 pyinstaller
     try:
-        import PyInstaller  # noqa: F401
+        import PyInstaller  # type: ignore[import-unused] — 检查是否安装
+        assert PyInstaller  # 确保引用，避免pyflakes误报
     except ImportError:
         print("[错误] 未安装 PyInstaller。请执行: pip install pyinstaller")
         sys.exit(1)
@@ -77,12 +78,12 @@ def main():
         shutil.copy2(env_file, DIST_DIR / ".env")
         print(f"  [ok] .env -> {DIST_DIR / '.env'}")
     else:
-        print(f"  [skip] .env 不存在（需手动创建）")
+        print("  [skip] .env 不存在（需手动创建）")
     if key_file.exists():
         shutil.copy2(key_file, DIST_DIR / ".secret.key")
         print(f"  [ok] .secret.key -> {DIST_DIR / '.secret.key'}")
     else:
-        print(f"  [skip] .secret.key 不存在（凭据未加密或密钥丢失）")
+        print("  [skip] .secret.key 不存在（凭据未加密或密钥丢失）")
 
     # Step 5: 摘要
     print(f"\n{'='*60}")
@@ -95,11 +96,11 @@ def main():
         exe_path = DIST_DIR / "FsscPlatform.exe"
         if exe_path.exists():
             print(f"  可执行文件: {exe_path}")
-        print(f"\n  使用方式:")
+        print("\n  使用方式:")
         print(f"    cd {DIST_DIR}")
-        print(f"    FsscPlatform.exe --list")
-        print(f"    FsscPlatform.exe --stage all")
-        print(f"    FsscPlatform.exe --stage all --resume")
+        print("    FsscPlatform.exe --list")
+        print("    FsscPlatform.exe --stage all")
+        print("    FsscPlatform.exe --stage all --resume")
     else:
         print(f"  [错误] 输出目录不存在: {DIST_DIR}")
         sys.exit(1)

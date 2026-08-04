@@ -183,7 +183,7 @@ class TestScoreAccount:
     def test_last_four_match(self):
         """后4位匹配"""
         engine = WeightedMatchEngine()
-        score = engine._score_account("6222000000000001", "xxxx1729")
+        score = engine._score_account("6222000000000001", "xxxx0001")
         assert score == 6.0, f"后4位匹配应为6分，实际{score}"
 
     def test_no_match(self):
@@ -369,11 +369,11 @@ class TestConstants:
 
     def test_account_to_bank(self):
         # ACCOUNT_TO_BANK 现从外部配置加载，常量断言已移除
-        # ACCOUNT_TO_BANK 现从外部配置加载，常量断言已移除
+        pass
 
     def test_bank_to_account(self):
         # BANK_TO_ACCOUNT 现从外部配置加载，常量断言已移除
-        # BANK_TO_ACCOUNT 现从外部配置加载，常量断言已移除
+        pass
 
 
 if __name__ == "__main__":

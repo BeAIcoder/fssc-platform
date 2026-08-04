@@ -19,26 +19,28 @@
   python match_and_verify.py --strict  # 严格模式（金额误差≤0.1%，日期差≤3天）
 """
 
-import os
-import sys
 import argparse
 import shutil
 import re
 import json
-from pathlib import Path
 from datetime import datetime
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from collections import Counter
+from typing import Optional
 
 import pandas as pd
 
 from ledger_reader import LedgerReader
 from match_engine import WeightedMatchEngine, MatchResult, ScoreDetail, MATCH_DIR
 from receipt_cutter import ReceiptSlice
+from utils.ledger_utils import to_float
+from logger import log_console, log_error
 
 # ── 路径 ──
 VERIFIED_DIR = MATCH_DIR / "verified"
 UNVERIFIED_DIR = MATCH_DIR / "unverified"
+
+_LOG_OP = "回单匹配"
 
 
 @dataclass
@@ -118,7 +120,7 @@ class AutoVerifier:
                     f"(误差{error*100:.2f}%) {'✅' if amount_ok else '❌'}"
                 )
         else:
-            checks.append(f"金额: 无法核对")
+            checks.append("金额: 无法核对")
             amount_ok = False
 
         if not amount_ok:
@@ -141,7 +143,7 @@ class AutoVerifier:
                 f"({'✅' if payee_ok else '❌'})"
             )
         else:
-            checks.append(f"收款人: 无法核对")
+            checks.append("收款人: 无法核对")
 
         if not payee_ok:
             all_ok = False
@@ -165,9 +167,9 @@ class AutoVerifier:
                     f"(差{diff}天) {'✅' if date_ok else '❌'}"
                 )
             else:
-                checks.append(f"日期: 解析失败")
+                checks.append("日期: 解析失败")
         else:
-            checks.append(f"日期: 无数据")
+            checks.append("日期: 无数据")
 
         if not date_ok:
             all_ok = False
@@ -187,17 +189,17 @@ class AutoVerifier:
         )
 
     @staticmethod
-    def _parse_date(s: str):
+    def _parse_date(s: str) -> Optional[datetime]:
         for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y年%m月%d日"):
             try:
                 return datetime.strptime(s.strip(), fmt)
             except Exception as e:
-                print(f"  ⚠️ 日期解析失败 '{s.strip()}': {e}")
+                log_error("日期解析", e)
                 continue
         return None
 
 
-def run_full_pipeline(strict: bool = False):
+def run_full_pipeline(strict: bool = False) -> None:
     """执行完整流水线：匹配 → 核对 → 分类"""
     print()
     print("=" * 70)
@@ -230,7 +232,7 @@ def run_full_pipeline(strict: bool = False):
     # ── 步骤2.5: 加载人工匹配结果补充 ──
     manual_match_file = MATCH_DIR / "_匹配结果_最终.json"
     if manual_match_file.exists():
-        print(f"\n📋 [2.5/5] 加载人工匹配结果...")
+        print("\n📋 [2.5/5] 加载人工匹配结果...")
         manual_data = json.loads(manual_match_file.read_text(encoding="utf-8"))
         # 构建人工匹配索引: payment_no -> match_info
         manual_index = {}
@@ -242,7 +244,6 @@ def run_full_pipeline(strict: bool = False):
 
         if manual_index:
             # 补充自动匹配未命中的记录
-            auto_matched_pnos = {r.record.payment_no for r in results if r.status in ("matched", "multi_candidate")}
             supplemented = 0
             for i, mr in enumerate(results):
                 if mr.record.payment_no in manual_index and mr.status not in ("matched", "multi_candidate"):
@@ -262,7 +263,7 @@ def run_full_pipeline(strict: bool = False):
                     amt_match = re.search(r'([\d,]+\.?\d*)', matched_amt_str)
                     slice_amount = 0.0
                     if amt_match:
-                        extracted_amt = float(amt_match.group(1).replace(',', ''))
+                        extracted_amt = to_float(amt_match.group(1))
                         if "拆单" in matched_amt_str:
                             # 拆单：台账金额=总额，回单金额=首笔金额
                             mr.split_total = mr.record.amount
@@ -291,7 +292,7 @@ def run_full_pipeline(strict: bool = False):
             print(f"   人工匹配补充: {supplemented} 条")
 
     # ── 步骤3: 自动核对 ──
-    print(f"\n🔬 [3/5] 自动核对...")
+    print("\n🔬 [3/5] 自动核对...")
     verifier = AutoVerifier(strict=strict)
     verifications = []
 
@@ -317,7 +318,7 @@ def run_full_pipeline(strict: bool = False):
             verifications.append(vr)
 
     # ── 步骤4: 分类输出 ──
-    print(f"\n📁 [4/5] 分类输出...")
+    print("\n📁 [4/5] 分类输出...")
     VERIFIED_DIR.mkdir(parents=True, exist_ok=True)
     UNVERIFIED_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -350,11 +351,11 @@ def run_full_pipeline(strict: bool = False):
                 dst = UNVERIFIED_DIR / mr.output_pdf
                 shutil.copy2(str(src), str(dst))
 
-    print(f"   ✅ 已验证: {len(verified_list)} 条 → verified/ ({len(verified_pdfs)} 文件)")
-    print(f"   ❌ 未通过: {len(unverified_list)} 条 → unverified/")
+    log_console(f"   ✅ 已验证: {len(verified_list)} 条 → verified/ ({len(verified_pdfs)} 文件)", _LOG_OP)
+    log_console(f"   ❌ 未通过: {len(unverified_list)} 条 → unverified/", _LOG_OP)
 
     # ── 步骤5: 生成报告 ──
-    print(f"\n📊 [5/5] 生成核对报告...")
+    print("\n📊 [5/5] 生成核对报告...")
     # 2.3 幂等改进：时间戳精度降至日期级（%Y%m%d），同天重跑 overwrite 而非累积新文件
     timestamp = datetime.now().strftime("%Y%m%d")
 
@@ -399,11 +400,11 @@ def run_full_pipeline(strict: bool = False):
             print(f"  {icon} {vr.record.payment_no} | {vr.record.payee_name} | ¥{vr.record.amount:,.2f} | {reason_str}")
 
     print(f"\n{'=' * 70}")
-    print(f"  完成！")
-    print(f"  📁 已验证回单: {VERIFIED_DIR} ({len(verified_pdfs)} 个文件)")
-    print(f"  📁 未通过记录: {UNVERIFIED_DIR}")
-    print(f"  📊 Excel报告:  {report_file}")
-    print(f"  📝 摘要报告:  {summary_file}")
+    print("  完成！")
+    log_console(f"  📁 已验证回单: {VERIFIED_DIR} ({len(verified_pdfs)} 个文件)", _LOG_OP)
+    log_console(f"  📁 未通过记录: {UNVERIFIED_DIR}", _LOG_OP)
+    log_console(f"  📊 Excel报告:  {report_file}", _LOG_OP)
+    log_console(f"  📝 摘要报告:  {summary_file}", _LOG_OP)
     print(f"{'=' * 70}")
 
     # ── 步骤6: 完整性自检 ──
@@ -422,23 +423,21 @@ def check_completeness(verifications: list) -> dict:
 
     输出终端报告 + completeness_report.md
     """
-    from pathlib import Path as _P
     import config
 
-    OUTPUT_DIR = config.OUTPUT_DIR
     RECORDS_DIR = config.RECORDS_DIR
     VERIFIED_DIR = MATCH_DIR / "verified"
     BIP_PDF_DIR = config.BIP_PDF_DIR
     BIP_MATCH_FILE = config.V2_MATCH_FILE  # [2026-07-17] 统一真源=V2；V1已废弃归档
 
     print(f"\n{'─' * 70}")
-    print(f"  📋 完整性自检")
+    print("  📋 完整性自检")
     print(f"{'─' * 70}")
 
     issues = []
 
     # ── 1. 附件完整性 ──
-    print(f"\n  [1/3] 附件完整性检查...")
+    print("\n  [1/3] 附件完整性检查...")
     ap_records = [v for v in verifications if "AP" in v.record.document_no]
     missing_print = []
     missing_merge = []
@@ -476,27 +475,27 @@ def check_completeness(verifications: list) -> dict:
     print(f"     缺打印PDF: {len(missing_print)}")
     print(f"     缺合并PDF: {len(missing_merge)}")
     if attach_ok:
-        print(f"     ✅ 附件完整性通过")
+        print("     ✅ 附件完整性通过")
     else:
         for dno in (missing_folder + missing_print + missing_merge)[:5]:
             issues.append(f"附件: {dno}")
             print(f"     ❌ {dno}")
 
     # ── 2. 回单完整性 ──
-    print(f"\n  [2/3] 回单完整性检查...")
+    print("\n  [2/3] 回单完整性检查...")
     verified_count = sum(1 for v in verifications if v.verified)
     verified_pdf_count = len(list(VERIFIED_DIR.glob("*.pdf"))) if VERIFIED_DIR.exists() else 0
     receipt_ok = verified_pdf_count >= verified_count
     print(f"     核对通过: {verified_count} 条")
     print(f"     verified/ PDF: {verified_pdf_count} 个")
     if receipt_ok:
-        print(f"     ✅ 回单完整性通过")
+        print("     ✅ 回单完整性通过")
     else:
         issues.append(f"回单: verified PDF {verified_pdf_count} < 通过数 {verified_count}")
         print(f"     ⚠️ verified PDF数({verified_pdf_count}) < 通过数({verified_count})")
 
     # ── 3. 凭证完整性 ──
-    print(f"\n  [3/3] 凭证完整性检查...")
+    print("\n  [3/3] 凭证完整性检查...")
     bip_matched = []
     if BIP_MATCH_FILE.exists():
         bip_data = json.loads(BIP_MATCH_FILE.read_text(encoding="utf-8"))
@@ -533,7 +532,7 @@ def check_completeness(verifications: list) -> dict:
     print(f"     缺BIP匹配: {len(voucher_missing_match)} 条")
     print(f"     缺凭证PDF: {len(voucher_missing_pdf)} 条")
     if voucher_ok:
-        print(f"     ✅ 凭证完整性通过")
+        print("     ✅ 凭证完整性通过")
     else:
         for dno in voucher_missing_match[:5]:
             issues.append(f"凭证匹配: {dno}")
@@ -548,7 +547,7 @@ def check_completeness(verifications: list) -> dict:
     all_ok = attach_ok and receipt_ok and voucher_ok
     print(f"\n{'─' * 70}")
     if all_ok:
-        print(f"  ✅ 完整性自检全部通过")
+        print("  ✅ 完整性自检全部通过")
     else:
         print(f"  ⚠️ 完整性自检发现 {len(issues)} 项问题")
     print(f"{'─' * 70}")
@@ -557,13 +556,13 @@ def check_completeness(verifications: list) -> dict:
     report_lines = [
         "# 完整性自检报告",
         f"\n**生成时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-        f"\n## 检查结果",
-        f"| 检查项 | 状态 |",
-        f"|--------|------|",
+        "\n## 检查结果",
+        "| 检查项 | 状态 |",
+        "|--------|------|",
         f"| 附件完整性 | {'✅ 通过' if attach_ok else '❌ 有问题'} |",
         f"| 回单完整性 | {'✅ 通过' if receipt_ok else '⚠️ 注意'} |",
         f"| 凭证完整性 | {'✅ 通过' if voucher_ok else '❌ 有问题'} |",
-        f"\n## 详细数据",
+        "\n## 详细数据",
         f"- AP类记录: {len(ap_records)} 条",
         f"- 缺文件夹: {len(missing_folder)}",
         f"- 缺打印PDF: {len(missing_print)}",
@@ -575,7 +574,7 @@ def check_completeness(verifications: list) -> dict:
         f"- 缺凭证PDF: {len(voucher_missing_pdf)} 条",
     ]
     if issues:
-        report_lines.append(f"\n## 问题清单")
+        report_lines.append("\n## 问题清单")
         for issue in issues:
             report_lines.append(f"- {issue}")
 
@@ -599,12 +598,12 @@ def generate_verification_summary(verifications: list, strict: bool) -> str:
     unverified = [v for v in verifications if not v.verified]
 
     lines = []
-    lines.append(f"# 回单匹配核对报告")
+    lines.append("# 回单匹配核对报告")
     lines.append(f"\n**生成时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     lines.append(f"**模式**: {'严格' if strict else '标准'}")
-    lines.append(f"\n## 总体统计")
-    lines.append(f"\n| 指标 | 数值 |")
-    lines.append(f"|------|------|")
+    lines.append("\n## 总体统计")
+    lines.append("\n| 指标 | 数值 |")
+    lines.append("|------|------|")
     lines.append(f"| 台账总数 | {total} |")
     lines.append(f"| 核对通过 | {len(verified)} |")
     lines.append(f"| 未通过 | {len(unverified)} |")
@@ -620,9 +619,9 @@ def generate_verification_summary(verifications: list, strict: bool) -> str:
         if v.verified:
             source_stats[st]["verified"] += 1
 
-    lines.append(f"\n## 按台账类型")
-    lines.append(f"\n| 台账类型 | 总数 | 通过 | 通过率 |")
-    lines.append(f"|----------|------|------|--------|")
+    lines.append("\n## 按台账类型")
+    lines.append("\n| 台账类型 | 总数 | 通过 | 通过率 |")
+    lines.append("|----------|------|------|--------|")
     for st, stats in sorted(source_stats.items()):
         rate = stats["verified"] / stats["total"] * 100 if stats["total"] > 0 else 0
         lines.append(f"| {st} | {stats['total']} | {stats['verified']} | {rate:.1f}% |")
@@ -637,9 +636,9 @@ def generate_verification_summary(verifications: list, strict: bool) -> str:
         if v.verified:
             bank_stats[bk]["verified"] += 1
 
-    lines.append(f"\n## 按银行")
-    lines.append(f"\n| 银行 | 总数 | 通过 | 通过率 |")
-    lines.append(f"|------|------|------|--------|")
+    lines.append("\n## 按银行")
+    lines.append("\n| 银行 | 总数 | 通过 | 通过率 |")
+    lines.append("|------|------|------|--------|")
     for bk, stats in sorted(bank_stats.items()):
         rate = stats["verified"] / stats["total"] * 100 if stats["total"] > 0 else 0
         lines.append(f"| {bk} | {stats['total']} | {stats['verified']} | {rate:.1f}% |")
@@ -658,17 +657,17 @@ def generate_verification_summary(verifications: list, strict: bool) -> str:
             reason_counts[f"匹配状态:{v.match_result.status}"] += 1
 
     if reason_counts:
-        lines.append(f"\n## 未通过原因")
-        lines.append(f"\n| 原因 | 数量 |")
-        lines.append(f"|------|------|")
+        lines.append("\n## 未通过原因")
+        lines.append("\n| 原因 | 数量 |")
+        lines.append("|------|------|")
         for reason, cnt in reason_counts.most_common():
             lines.append(f"| {reason} | {cnt} |")
 
     # 未通过明细
     if unverified:
-        lines.append(f"\n## 未通过明细")
-        lines.append(f"\n| 付款编号 | 收款人 | 金额 | 原因 |")
-        lines.append(f"|----------|--------|------|------|")
+        lines.append("\n## 未通过明细")
+        lines.append("\n| 付款编号 | 收款人 | 金额 | 原因 |")
+        lines.append("|----------|--------|------|------|")
         for v in unverified:
             reasons = []
             if v.match_result.status == "matched":
@@ -685,11 +684,11 @@ def generate_verification_summary(verifications: list, strict: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
-def print_verification_summary(verifications, verified_list, unverified_list):
+def print_verification_summary(verifications: list, verified_list: list, unverified_list: list) -> None:
     """打印终端摘要"""
     total = len(verifications)
     print(f"\n{'=' * 70}")
-    print(f"  📊 核对结果")
+    print("  📊 核对结果")
     print(f"{'=' * 70}")
     print(f"  台账总数:   {total}")
     print(f"  ✅ 核对通过: {len(verified_list)} ({len(verified_list)/total*100:.1f}%)" if total > 0 else "")
@@ -698,8 +697,6 @@ def print_verification_summary(verifications, verified_list, unverified_list):
     # 未通过中的分类
     multi_candidate = [v for v in unverified_list if v.match_result.status == "multi_candidate"]
     unmatched = [v for v in unverified_list if v.match_result.status == "unmatched"]
-    other = [v for v in unverified_list if v.match_result.status not in ("matched", "multi_candidate", "unmatched")]
-
     if multi_candidate:
         print(f"     其中多候选: {len(multi_candidate)} (匹配成功但需人工选择)")
     if unmatched:
@@ -708,7 +705,7 @@ def print_verification_summary(verifications, verified_list, unverified_list):
 
 # ───────────────────────────── CLI ─────────────────────────────
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="回单匹配 + 自动核对 + 分类输出")
     parser.add_argument("--strict", action="store_true",
                         help="严格模式: 金额误差≤0.1%, 日期差≤3天")

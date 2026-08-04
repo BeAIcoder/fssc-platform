@@ -25,40 +25,56 @@
   reader.print_summary(records)         # 打印摘要
 """
 
-import re
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 import pandas as pd
 
 import config
+from utils.ledger_utils import to_float
+from logger import log_error
 
 # 台账真实所在目录（从 config.py 统一读取）。
 # 曾误指向 output/ 导致 read_all() 静默返回空、回单匹配重跑即归零（审计 0.2）。
 LEDGER_DIR = config.PAYMENT_ACCOUNT_DIR
 
 # ── 台账文件路径 ──
+# 支持动态文件名（日期戳会变），优先精确匹配，回退到通配符
+def _find_ledger(name_prefix: str, ext: str = ".xlsx") -> Path:
+    """在 LEDGER_DIR 中动态查找台账文件，支持通配符。取最新的一份。"""
+    candidates = sorted(LEDGER_DIR.glob(f"{name_prefix}*{ext}"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if candidates:
+        return candidates[0]
+    # 回退到原始硬编码路径（触发报错信息）
+    return LEDGER_DIR / f"{name_prefix}_不存在.xlsx"
+
 LEDGER_FILES = {
-    "travel": LEDGER_DIR / "付款池台账_差旅费报销单_2026上半年.xlsx",
-    "entertain": LEDGER_DIR / "付款池台账_招待费报销单_2026上半年.xlsx",
-    "contract": LEDGER_DIR / "付款台账_合同及付款单_20260702_105329.xlsx",
+    "travel": _find_ledger("付款池台账_差旅费报销单"),
+    "entertain": _find_ledger("付款池台账_招待费报销单"),
+    "contract": _find_ledger("付款台账_合同及付款单"),
 }
 
 # ── 列名映射：(台账中的中文列名 → 标准化字段名) ──
+# 注意：FSSC 导出的实际列名是「付款对象名称」「申请付款金额」「实际支付日期」
+# 而非「收款人」「付款金额(元)」「实际付款日期」
 COLUMN_MAP = {
     "单据编号": "document_no",
     "公司代码": "company_code",
     "项目名称": "project_name",
     "申请人": "applicant",
-    "收款人": "payee_name",
+    "付款对象名称": "payee_name",        # FSSC 实际列名
+    "收款人": "payee_name",              # 兼容旧格式
     "付款编号": "payment_no",
     "业务来源": "business_source",
     "状态": "status",
-    "付款金额(元)": "amount",
+    "申请付款金额": "amount",             # FSSC 实际列名
+    "付款金额(元)": "amount",            # 兼容旧格式
+    "付款金额": "amount",                # 兼容旧格式
     "报账日期": "reimbursement_date",
     "计划付款日期": "planned_payment_date",
-    "实际付款日期": "actual_payment_date",
+    "实际支付日期": "actual_payment_date", # FSSC 实际列名
+    "实际付款日期": "actual_payment_date", # 兼容旧格式
     "入账日期": "accounting_date",
     "会计凭证号": "accounting_voucher_no",
     "付款方式": "payment_method",
@@ -224,7 +240,7 @@ class LedgerReader:
             # ── 定位表头行 ──
             header_row = self._find_header_row(raw)
             if header_row is None:
-                print(f"⚠️ 无法找到表头行: {file_path}")
+                log_error("台账读取", f"无法找到表头行: {file_path}")
                 return []
 
             # ── 解析列名 ──
@@ -314,7 +330,7 @@ class LedgerReader:
             return records
 
         except Exception as e:
-            print(f"  ❌ 读取失败 {file_path}: {e}")
+            log_error("台账读取", e)
             import traceback
             traceback.print_exc()
             return []
@@ -343,18 +359,8 @@ class LedgerReader:
 
     @staticmethod
     def _parse_amount(val) -> float:
-        """解析金额字符串"""
-        if val is None:
-            return 0.0
-        if isinstance(val, (int, float)):
-            return float(val)
-        s = str(val).replace(",", "").replace("，", "").replace("¥", "").strip()
-        if not s:
-            return 0.0
-        try:
-            return float(s)
-        except ValueError:
-            return 0.0
+        """解析金额字符串（委托给 utils.ledger_utils.to_float）"""
+        return to_float(val)
 
     @staticmethod
     def _guess_source(label: str) -> str:
@@ -423,7 +429,7 @@ class LedgerReader:
     # ── 摘要与统计 ──
 
     @staticmethod
-    def print_summary(records: list[PaymentRecord]):
+    def print_summary(records: list[PaymentRecord]) -> None:
         """打印台账摘要"""
         if not records:
             print("📋 无记录")
@@ -463,7 +469,7 @@ class LedgerReader:
 
 # ───────────────────────────── CLI ─────────────────────────────
 
-def main():
+def main() -> None:
     """测试入口：读取所有台账并打印摘要"""
     print("📂 读取台账...")
     reader = LedgerReader()

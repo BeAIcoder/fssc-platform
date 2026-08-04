@@ -8,6 +8,7 @@ from pathlib import Path
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
 
 from browser_manager import BrowserManager
+import config
 from config import PDF_PRINTER
 from logger import log_operation, log_error, log_audit
 from page_utils import safe_click, recover_from_error
@@ -83,12 +84,13 @@ class PrintWorker:
             for selector in cell_selectors:
                 try:
                     cell = page.locator(selector).first
-                    if await cell.is_visible(timeout=5000):
+                    if await cell.is_visible(timeout=config.UI_ELEMENT_TIMEOUT_MS):
                         await cell.dblclick()
                         double_clicked = True
                         log_operation("双击单据编号单元格", f"选择器: {selector}")
                         break
-                except Exception:
+                except Exception as e:
+                    log_error("双击单元格失败", e)
                     continue
 
             # 策略二：先定位包含单据编号的行，再双击编号列
@@ -101,7 +103,7 @@ class PrintWorker:
                     row = page.locator(
                         ", ".join(row_selectors)
                     ).first
-                    if await row.is_visible(timeout=5000):
+                    if await row.is_visible(timeout=config.UI_ELEMENT_TIMEOUT_MS):
                         # 双击行中的第一个单元格（通常是单据编号列）
                         first_cell = row.locator(SELECTORS["PRINT"]["row_first_cell"][0]).first
                         await first_cell.dblclick()
@@ -116,9 +118,9 @@ class PrintWorker:
                 return False
 
             # 等待详情页/对话框加载
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
             try:
-                await page.wait_for_load_state("domcontentloaded", timeout=15000)
+                await page.wait_for_load_state("domcontentloaded", timeout=config.UI_SCREENSHOT_TIMEOUT_MS)
             except PlaywrightTimeout:
                 pass
 
@@ -155,10 +157,11 @@ class PrintWorker:
             for selector in detail_selectors:
                 try:
                     element = page.locator(selector).first
-                    if await element.is_visible(timeout=5000):
+                    if await element.is_visible(timeout=config.UI_ELEMENT_TIMEOUT_MS):
                         log_operation("工单验证通过", f"单据编号: {document_no}")
                         return True
-                except Exception:
+                except Exception as e:
+                    log_error("工单验证选择器匹配失败", e)
                     continue
 
             # 宽松验证：页面中包含该单据编号文本即可
@@ -192,13 +195,14 @@ class PrintWorker:
             for selector in title_selectors:
                 try:
                     element = page.locator(selector).first
-                    if await element.is_visible(timeout=3000):
+                    if await element.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                         title_text = await element.inner_text()
                         cleaned = title_text.strip().replace("\n", " ").strip()
                         if cleaned:
                             log_operation("获取流程标题成功", f"标题: {cleaned}")
                             return cleaned
-                except Exception:
+                except Exception as e:
+                    log_error("获取流程标题选择器失败", e)
                     continue
 
             log_error("获取流程标题", "所有选择器均未找到标题")
@@ -241,7 +245,8 @@ class PrintWorker:
                         if serial_numbers:
                             log_operation("获取流水号成功", f"数量: {len(serial_numbers)}, 选择器: {selector}")
                             return serial_numbers
-                except Exception:
+                except Exception as e:
+                    log_error("获取流水号选择器失败", e)
                     continue
 
             # 策略二：从页面文本中用正则提取流水号模式
@@ -311,7 +316,7 @@ class PrintWorker:
                     log_error("打印审批表", f"未能选中流水号: {serial_no}")
                     await self._bm.take_screenshot(f"select_serial_failed_{serial_no}")
                     if attempt < max_retries:
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                         continue
                     return False
 
@@ -321,12 +326,12 @@ class PrintWorker:
                     log_error("打印审批表", "未能点击打印按钮")
                     await self._bm.take_screenshot(f"print_button_failed_{serial_no}")
                     if attempt < max_retries:
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                         continue
                     return False
 
                 # 等待打印内容/对话框出现
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
 
                 # 尝试多种打印策略
                 # 策略一：使用 Playwright page.pdf() 直接生成
@@ -334,14 +339,14 @@ class PrintWorker:
                     log_operation("打印审批表成功(page.pdf)", f"流水号: {serial_no}")
                     log_audit("打印审批表", serial_no, "成功(page.pdf)")
                     return True
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
 
                 # 策略二：拦截 window.print() 并捕获打印内容
                 if await self._print_via_intercept(page, save_path):
                     log_operation("打印审批表成功(拦截)", f"流水号: {serial_no}")
                     log_audit("打印审批表", serial_no, "成功(拦截)")
                     return True
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
 
                 # 策略三：通过键盘快捷键和打印对话框自动化
                 if await self._print_via_dialog(page, save_path):
@@ -351,13 +356,13 @@ class PrintWorker:
 
                 if attempt < max_retries:
                     log_operation("打印审批表重试", f"第 {attempt} 次尝试失败，准备重试")
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
             except Exception as e:
                 log_error(f"打印审批表异常 (流水号: {serial_no})", e)
                 await self._bm.take_screenshot(f"print_approval_error_{serial_no}")
                 if attempt < max_retries:
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                     continue
 
         log_error("打印审批表", f"所有打印策略均失败(重试{max_retries}次), 流水号: {serial_no}")
@@ -385,12 +390,13 @@ class PrintWorker:
             for selector in select_selectors:
                 try:
                     element = page.locator(selector).first
-                    if await element.is_visible(timeout=3000):
+                    if await element.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                         await element.click()
                         log_operation("选中流水号成功", f"选择器: {selector}")
-                        await asyncio.sleep(0.5)
+                        await asyncio.sleep(config.UI_RENDER_WAIT)
                         return True
-                except Exception:
+                except Exception as e:
+                    log_error("选中流水号选择器失败", e)
                     continue
 
             log_error("选中流水号", f"未找到流水号: {serial_no}")
@@ -508,7 +514,7 @@ class PrintWorker:
         try:
             # 触发 Ctrl+P 打印
             await page.keyboard.press("Control+p")
-            await asyncio.sleep(2)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
             # 在打印对话框中操作（不同浏览器的打印对话框结构不同）
             # 尝试选择 PDF 打印机
@@ -520,11 +526,12 @@ class PrintWorker:
             for selector in printer_selectors:
                 try:
                     option = page.locator(selector).first
-                    if await option.is_visible(timeout=3000):
+                    if await option.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                         await option.click()
                         log_operation("选择PDF打印机", f"打印机: {self._pdf_printer}")
                         break
-                except Exception:
+                except Exception as e:
+                    log_error("选择PDF打印机失败", e)
                     continue
 
             # 尝试点击保存/打印按钮
@@ -533,18 +540,19 @@ class PrintWorker:
             for selector in save_selectors:
                 try:
                     btn = page.locator(selector).first
-                    if await btn.is_visible(timeout=3000):
+                    if await btn.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                         await btn.click()
                         log_operation("点击保存按钮", f"选择器: {selector}")
                         break
-                except Exception:
+                except Exception as e:
+                    log_error("点击保存按钮失败", e)
                     continue
 
             # 等待文件生成（带超时保护，最多等待10秒）
             for _ in range(10):
                 if Path(save_path).exists() and Path(save_path).stat().st_size > 0:
                     break
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
 
             if Path(save_path).exists() and Path(save_path).stat().st_size > 0:
                 log_operation("打印对话框生成成功", f"路径: {save_path}")
@@ -556,7 +564,8 @@ class PrintWorker:
                 if Path(save_path).exists() and Path(save_path).stat().st_size > 0:
                     log_operation("打印对话框后page.pdf()验证成功", f"路径: {save_path}")
                     return True
-            except Exception:
+            except Exception as e:
+                log_error("打印对话框后page.pdf()验证失败", e)
                 pass
 
             log_error("打印对话框", "PDF 文件未生成或为空")
@@ -648,12 +657,13 @@ class PrintWorker:
             for selector in close_selectors:
                 try:
                     close_btn = page.locator(selector).first
-                    if await close_btn.is_visible(timeout=2000):
+                    if await close_btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         await close_btn.click()
                         closed = True
                         log_operation("关闭工单成功(关闭按钮)", f"选择器: {selector}")
                         break
-                except Exception:
+                except Exception as e:
+                    log_error("点击关闭按钮失败", e)
                     continue
 
             # 策略二：按 Escape 键关闭
@@ -671,7 +681,7 @@ class PrintWorker:
                     overlay = page.locator(
                         ", ".join(SELECTORS["DIALOG"]["overlay"])
                     ).first
-                    if await overlay.is_visible(timeout=2000):
+                    if await overlay.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         await overlay.click()
                         closed = True
                         log_operation("关闭工单成功(遮罩层)")
@@ -689,7 +699,7 @@ class PrintWorker:
                 return False
 
             # 等待关闭动画完成
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
 
             # 验证是否返回列表页
             list_verified = await self._verify_list_page(page)
@@ -722,10 +732,11 @@ class PrintWorker:
             for selector in table_selectors:
                 try:
                     element = page.locator(selector).first
-                    if await element.is_visible(timeout=3000):
+                    if await element.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                         log_operation("列表页验证通过", f"选择器: {selector}")
                         return True
-                except Exception:
+                except Exception as e:
+                    log_error("列表页验证选择器失败", e)
                     continue
 
             # 宽松验证：检查页面文本是否包含列表关键词
@@ -846,7 +857,8 @@ class PrintWorker:
             try:
                 page = await self._get_page()
                 await recover_from_error(page)
-            except Exception:
+            except Exception as e:
+                log_error("处理工单记录恢复失败", e)
                 pass
 
         return result

@@ -4,11 +4,12 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import AsyncIterator, Optional
 
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page, Playwright
 
 from config import OUTPUT_DIR
+import config
 from logger import log_operation, log_error
 
 
@@ -148,12 +149,13 @@ class BrowserManager:
         if worker_id in self._worker_pages:
             try:
                 await self._worker_pages[worker_id].close()
-            except Exception:
+            except Exception as e:
+                log_error("关闭Worker页面", e)
                 pass
             del self._worker_pages[worker_id]
 
     @asynccontextmanager
-    async def page_operation(self, operation_name: str = ""):
+    async def page_operation(self, operation_name: str = "") -> AsyncIterator[None]:
         """获取页面操作锁，确保对主 Page 的操作互斥。
 
         用于需要独占访问主 Page 的场景（如 Worker 处理记录、API 分析等），
@@ -183,7 +185,8 @@ class BrowserManager:
         for wid in list(self._worker_pages.keys()):
             try:
                 await self._worker_pages[wid].close()
-            except Exception:
+            except Exception as e:
+                log_error("关闭Worker页面", e)
                 pass
         self._worker_pages.clear()
         # 原有的关闭逻辑保持不变
@@ -225,10 +228,11 @@ class BrowserManager:
         try:
             page = await self.get_page()
             try:
-                await page.screenshot(path=str(screenshot_path), full_page=True, timeout=15000)
-            except Exception:
+                await page.screenshot(path=str(screenshot_path), full_page=True, timeout=config.UI_SCREENSHOT_TIMEOUT_MS)
+            except Exception as e:
+                log_error("完整页面截图", e)
                 # 完整页面截图失败时回退为视口截图
-                await page.screenshot(path=str(screenshot_path), full_page=False, timeout=10000)
+                await page.screenshot(path=str(screenshot_path), full_page=False, timeout=config.UI_ELEMENT_TIMEOUT_MS)
             log_operation("截图保存", f"路径: {screenshot_path}")
         except Exception as e:
             log_error(f"截图失败 ({name})", e)

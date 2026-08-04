@@ -1,4 +1,4 @@
-# 核查报告_20260716.py 的单元测试
+# 核查报告.py 的单元测试
 # 覆盖核心纯函数：build_v2_summary / generate_final_report / load_v2_data
 
 import json
@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
 # 用 importlib 导入中文模块名
 import importlib
 
-_report_mod = importlib.import_module("核查报告_20260716")
+_report_mod = importlib.import_module("核查报告")
 
 
 # ---------------------------------------------------------------------------

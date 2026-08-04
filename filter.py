@@ -17,10 +17,15 @@ from typing import Optional
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
 
 from browser_manager import BrowserManager
-from config import DATE_START, DATE_END, BUSINESS_SOURCES
+import config
 from logger import log_operation, log_error, log_audit
 from page_utils import safe_click
 from selectors import SELECTORS
+
+# 兼容直接引用
+DATE_START = config.DATE_START
+DATE_END = config.DATE_END
+BUSINESS_SOURCES = config.BUSINESS_SOURCES
 
 
 class DataFilter:
@@ -82,17 +87,18 @@ class DataFilter:
                 iframes = await page.locator(SELECTORS["COMMON"]["iframe"][0]).all()
                 for iframe_element in iframes:
                     try:
-                        if await iframe_element.is_visible(timeout=2000):
+                        if await iframe_element.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                             frame = await iframe_element.content_frame()
                             if frame:
                                 log_operation("获取Iframe内容", "通过可见 Iframe 进入成功")
                                 return frame
-                    except Exception:
+                    except Exception as e:
+                        log_error("遍历Iframe失败", e)
                         continue
             except Exception as e:
                 log_error("获取Iframe内容失败", e)
 
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(config.UI_RENDER_WAIT)
 
         log_operation("获取Iframe内容", "回退到主页面")
         return page
@@ -124,19 +130,20 @@ class DataFilter:
             for selector in start_selectors:
                 try:
                     input_el = page.locator(selector).first
-                    if await input_el.is_visible(timeout=2000):
+                    if await input_el.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         await input_el.fill(date_start)
                         start_filled = True
                         log_operation("起始日期填写成功", f"选择器: {selector}")
                         break
-                except Exception:
+                except Exception as e:
+                    log_error("填写起始日期失败", e)
                     continue
 
             # 截止日期处理：有值则填写，空值则清空
             for selector in end_selectors:
                 try:
                     input_el = page.locator(selector).first
-                    if await input_el.is_visible(timeout=2000):
+                    if await input_el.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                         await input_el.fill(date_end)
                         end_filled = True
                         if date_end:
@@ -144,7 +151,8 @@ class DataFilter:
                         else:
                             log_operation("结束日期已清空（无截止）", f"选择器: {selector}")
                         break
-                except Exception:
+                except Exception as e:
+                    log_error("填写结束日期失败", e)
                     continue
 
             # 起始日期必须填写成功；截止日期仅在提供非空值时要求填写成功
@@ -179,7 +187,7 @@ class DataFilter:
 
             value = self.BUSINESS_SOURCE_VALUE.get(source, "")
             select = page.locator(SELECTORS["FILTER"]["business_source"][0]).first
-            if await select.is_visible(timeout=5000):
+            if await select.is_visible(timeout=config.UI_ELEMENT_TIMEOUT_MS):
                 # 优先使用 value；若 value 为空则按文本选择
                 if value:
                     await select.select_option(value=value)
@@ -217,20 +225,22 @@ class DataFilter:
             for selector in SELECTORS["TABLE"]["page_size_select"]:
                 try:
                     select_el = page.locator(selector).first
-                    if await select_el.is_visible(timeout=3000):
+                    if await select_el.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                         try:
                             await select_el.select_option(value=str(size))
-                        except Exception:
+                        except Exception as e:
+                            log_error("下拉框选择值失败", e)
                             await select_el.select_option(label=str(size))
-                        await asyncio.sleep(2)
+                        await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                         try:
-                            await page.wait_for_load_state("domcontentloaded", timeout=10000)
+                            await page.wait_for_load_state("domcontentloaded", timeout=config.DEFAULT_TIMEOUT_MS)
                         except PlaywrightTimeout:
                             pass
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
                         log_audit("设置每页条数", str(size), "成功(select)")
                         return True
-                except Exception:
+                except Exception as e:
+                    log_error("设置每页条数选择器失败", e)
                     continue
 
             # 策略2：直接调用 bootstrapTable API 修改 pageSize
@@ -245,7 +255,7 @@ class DataFilter:
                 }"""
                 result = await page.evaluate(js_code)
                 if result:
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                     log_audit("设置每页条数", str(size), "成功(API)")
                     return True
             except Exception as e:
@@ -289,12 +299,12 @@ class DataFilter:
 
             # 等待结果加载
             try:
-                await page.wait_for_load_state("domcontentloaded", timeout=15000)
+                await page.wait_for_load_state("domcontentloaded", timeout=config.UI_SCREENSHOT_TIMEOUT_MS)
             except PlaywrightTimeout:
                 pass
 
             # 等待表格/结果区域出现
-            await asyncio.sleep(2)
+            await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 
             # 先获取总记录数（在修改 pageSize 之前，分页信息文本可能更准确）
             total = await self.get_total_count()
@@ -347,12 +357,12 @@ class DataFilter:
             result = await page.evaluate(js_code, size)
             if result:
                 # 等待数据刷新
-                await asyncio.sleep(3)
+                await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                 try:
-                    await page.wait_for_load_state("domcontentloaded", timeout=10000)
+                    await page.wait_for_load_state("domcontentloaded", timeout=config.DEFAULT_TIMEOUT_MS)
                 except PlaywrightTimeout:
                     pass
-                await asyncio.sleep(1)
+                await asyncio.sleep(config.UI_SHORT_WAIT)
                 log_audit("设置每页条数(API)", str(size), "成功")
                 return True
 
@@ -388,7 +398,7 @@ class DataFilter:
                 return False
 
             # 等待页面刷新
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
             log_audit("重置筛选", "重置", "成功")
             return True
 
@@ -415,7 +425,7 @@ class DataFilter:
             for selector in pagination_selectors:
                 try:
                     element = page.locator(selector).first
-                    if await element.is_visible(timeout=3000):
+                    if await element.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                         text = await element.inner_text()
                         # 从文本中提取数字
                         import re
@@ -424,7 +434,8 @@ class DataFilter:
                             total = int(numbers[-1])
                             log_operation("获取总记录数", f"总数: {total} (DOM)")
                             return total
-                except Exception:
+                except Exception as e:
+                    log_error("获取总记录数选择器失败", e)
                     continue
 
             # 策略2：通过 bootstrapTable API 获取总记录数
@@ -463,7 +474,8 @@ class DataFilter:
                         "真实总数未知（分页表可能存在更多页）",
                     )
                     return 0
-            except Exception:
+            except Exception as e:
+                log_error("统计表格行数失败", e)
                 pass
 
             log_error("获取总记录数", "无法从页面解析总记录数")
@@ -506,7 +518,7 @@ class DataFilter:
         # 第零步：先重置筛选条件，确保页面回到干净状态
         # （与 filter_by_each_source 重置逻辑一致）
         await self.reset_filter()
-        await asyncio.sleep(1)
+        await asyncio.sleep(config.UI_SHORT_WAIT)
 
         # 第一步：设置日期范围
         if not await self.set_date_range(date_start, date_end):
@@ -562,7 +574,7 @@ class DataFilter:
 
             # 重置筛选条件
             await self.reset_filter()
-            await asyncio.sleep(1)
+            await asyncio.sleep(config.UI_SHORT_WAIT)
 
             # 设置日期范围
             if not await self.set_date_range(date_start, date_end):

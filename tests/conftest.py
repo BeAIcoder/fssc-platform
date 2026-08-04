@@ -20,6 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 # attachment_manager 依赖 playwright（浏览器自动化），测试环境不需要
 # 提供 MergeResult 数据类的 mock 替代，使 pdf_merger 可正常导入
+# 注意：只在模块未加载时注入，且保留真实模块的 MergeResult 数据类
 if "attachment_manager" not in sys.modules:
     _mock_am = MagicMock()
 
@@ -35,6 +36,8 @@ if "attachment_manager" not in sys.modules:
         missing_attachments: list = field(default_factory=list)
 
     _mock_am.MergeResult = _MockMergeResult
+    # 标记为 mock 模块（test_attachment_manager.py 检查此属性以决定是否重新导入）
+    _mock_am._is_conftest_mock = True
     sys.modules["attachment_manager"] = _mock_am
 
 

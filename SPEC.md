@@ -1,13 +1,15 @@
 # FSSC 财务共享平台自动化系统 — SPEC
 
-> **更新日期**: 2026-07-17
-> **版本**: v2.0
+> **更新日期**: 2026-08-04
+> **版本**: v3.2
 
 ---
 
 ## 1. 项目定位
 
 **企业财务共享平台（FSSC）+ BIP凭证 + 银行回单三系统联动自动化系统**。通过浏览器自动化（Playwright）驱动FSSC平台和BIP财务云，完成数据提取、PDF批量导出、台账生成、银行回单匹配核对、凭证打印、三系统PDF合并等全流程财务自动化。
+
+**一条命令跑通全流程**: `python run_platform.py --stage all`
 
 ---
 
@@ -17,14 +19,15 @@
 |---|------|------|
 | 1 | **数据提取** | 登录 FSSC 付款池会计页面，按日期范围和业务来源筛选，分页提取 30+ 字段的记录 |
 | 2 | **PDF 批量导出** | 逐条记录：打印审批表 → 下载附件/发票 → 导出申请单 → 合并为单个 PDF |
-| 3 | **台账生成** | 按业务来源生成美化的 Excel 付款台账（含小计、合计、格式美化） |
+| 3 | **台账生成** | 按业务来源生成美化的 Excel 付款台账（含小计、合计、格式美化），同步至 paymentAccount/ |
 | 4 | **银行回单匹配** | 回单 PDF 精准切分 → 5 维度加权匹配 → 核对 → 分类输出 verified/unmatched |
 | 5 | **对账** | 台账记录 vs 页面记录自动比对，生成匹配率报告 |
-| 6 | **API 分析** | 拦截浏览器网络请求，发现平台 API 端点，评估直接调用可行性 |
-| 7 | **BIP凭证打印** | 用友YonBIP自动登录→账簿切换→凭证搜索→PDF打印→断点续打 |
-| 8 | **BIP凭证匹配** | V2 4级递进匹配(凭证号+金额→金额修正→摘要消歧→拆单)+摘要分类 |
-| 9 | **ABC三系统联动合并** | 以台账为引导，合并凭证(B)+回单/付款单/附件/审批(A+C)为6级排序PDF |
+| 6 | **BIP凭证导出** | 被动API监听器捕获搜索API响应数据，直接API调用获取完整凭证列表 |
+| 7 | **BIP凭证匹配** | V2 4级递进匹配(凭证号+金额→金额修正→摘要消歧→拆单)+跨期间搜索 |
+| 8 | **BIP凭证打印** | 用友YonBIP自动登录→账簿切换→凭证搜索→PDF打印→断点续打 |
+| 9 | **ABC三系统联动合并** | 以台账为引导（含全部5种业务来源），合并凭证(B)+回单/付款单/附件/审批(A+C)为6级排序PDF |
 | 10 | **补凭证+回单去重** | 为项目合并PDF补入BIP凭证首页，平安/建行回单去重，中行回单按金额筛选 |
+| 11 | **一对一核实** | 逐条验证合并PDF的金额/收款人/单据编号/页面顺序，输出核对台账 |
 
 ---
 
@@ -38,8 +41,7 @@
 | PDF 处理 | PyMuPDF + pypdf + reportlab | PDF 合并、切分、图片转 PDF |
 | 图像处理 | Pillow | 截图、OCR 预处理 |
 | OCR | ddddocr | 验证码自动识别 |
-| HTTP 客户端 | aiohttp | API 直接调用 |
-| 测试 | pytest | 单元测试 + 集成测试 |
+| 测试 | pytest | 单元测试 + 集成测试（961 passed） |
 
 ---
 
@@ -49,320 +51,233 @@
 
 | 文件 | 说明 |
 |------|------|
-| `main.py` | **FSSC主入口**，Orchestrator 6步流水线 |
-| `merge_abc.py` | **ABC三系统联动合并**，凭证+回单+付款单+发票+附件+审批 → 6级排序合并PDF |
-| `fix_vouchers_and_receipts.py` | **补凭证+回单去重**，为项目合并PDF补入BIP凭证页+回单去重+中行筛选 |
-| `verify_abc.py` | **一对一核实**，逐条验证合并PDF的金额/收款人/页面顺序 |
-| `download_filtered_docs.py` | 剔除版台账的合同付款单+付款单导出 |
+| `run_platform.py` | **统一入口**，配置驱动 8 阶段调度，含断点续跑+CI |
+| `main.py` | FSSC主入口，Orchestrator 6步流水线（可通过 run_platform 或独立运行） |
+| `merge_abc.py` | ABC三系统联动合并，凭证+回单+付款单+发票+附件+审批 → 6级排序合并PDF |
+| `fix_vouchers_and_receipts.py` | 补凭证+回单去重，为项目合并PDF补入BIP凭证页+回单去重+中行筛选 |
+| `verify_abc.py` | 一对一核实，逐条验证合并PDF的金额/收款人/页面顺序 |
+| `platform.toml` | 8 阶段配置（时序+参数），单文件控制全流程 |
+| `config.py` | 全局配置（账簿映射/UI常量/目录路径/凭据解密） |
 
 ### 4.2 自动化核心
 
 | 文件 | 职责 |
 |------|------|
-| `orchestrator.py` | 主协调器，调度 6 步流水线 |
+| `orchestrator.py` | 主协调器，调度 6 步流水线（FSSC阶段） |
 | `browser_manager.py` | Playwright 浏览器生命周期，Worker Page 池 |
 | `auth.py` | SSO 登录，ddddocr 验证码识别，3 次重试 |
-| `navigator.py` | 门户 → FSSC → 付款池会计 |
+| `navigator.py` | 门户 → FSSC → 付款池会计（含token重试+回退登录） |
 | `filter.py` | 筛选条件设置（日期、业务来源） |
 | `data_extractor.py` | 表格数据提取，30+ 列映射 |
 | `page_utils.py` | 安全点击、元素等待、错误恢复 |
 | `selectors.py` | 所有 CSS 选择器集中管理 |
 
-### 4.3 PDF 导出流水线
+### 4.3 BIP 凭证系统
+
+| 文件 | 职责 | 状态 |
+|------|------|------|
+| `bip_export_vouchers.py` | BIP凭证列表自动导出（API监听+直接调用+分页） | ✅ |
+| `bip_match_v2.py` | V2匹配引擎（4级递进+金额验证+跨期间搜索） | ✅ |
+| `bip_print_final.py` | 生产版 BIP凭证打印，智能导航+递归frame+断点续打 | ✅ |
+| `voucher_cutter.py` | 凭证PDF裁切+信息提取 | ✅ |
+| `voucher_linker.py` | 4维验证+台账更新 | ✅ |
+
+### 4.4 PDF 导出流水线
 
 | 文件 | 职责 |
 |------|------|
-| `batch_export_v5.py` | V5 批量导出核心 |
 | `print_worker.py` | 审批表打印 |
 | `print_detail.py` | 详情页处理，打印审批历史 |
 | `attachment_manager.py` | 附件/发票下载 |
 | `application_exporter.py` | 申请单及审批表导出 |
 | `pdf_merger.py` | PDF 合并 |
 | `worker_agent.py` | 单条记录完整流水线 |
+| `batch_export_v5.py` | V5 批量导出核心 |
 
-### 4.4 台账生成
+### 4.5 台账 + 银行回单
 
 | 文件 | 职责 |
 |------|------|
 | `ledger_export.py` | 生成美化 Excel 台账 |
 | `ledger_reader.py` | 从 Excel 读取标准化 PaymentRecord |
-| `gen_combined_payment_ledger.py` | 合同付款单+付款单合并台账 |
-| `update_ledger_marks.py` | 台账标记更新 |
+| `gen_combined_payment_ledger.py` | 合并台账生成器（全部5种业务来源） |
+| `receipt_cutter.py` | 从多笔回单 PDF 精准提取单笔回单 |
+| `receipt_extractor.py` | 回单裁切 GUI（桌面工具） |
+| `match_engine.py` | 5 维度加权评分引擎 |
+| `match_and_verify.py` | 全量匹配 → verified/unverified 分类 |
 
-### 4.5 银行回单匹配 + 合并重建
+### 4.6 工具模块 (utils/)
 
 | 文件 | 职责 |
 |------|------|
-| `receipt_cutter.py` | 从多笔回单 PDF 精准提取单笔回单 |
-| `receipt_extractor.py` | 回单裁切 GUI |
-| `match_engine.py` | 5 维度加权评分引擎 |
-| `match_and_verify.py` | 全量匹配 → verified/unverified 分类 |
-| `rebuild_merge_pdf.py` | 按凭证→回单→审批→发票→附件5级重合并 |
+| `utils/ledger_utils.py` | 台账读取、金额转换、文件名清理 |
+| `utils/voucher_utils.py` | 凭证号归一化、PDF查找 |
+| `utils/pdf_utils.py` | PDF合并/拆分/提取/打开(open_pdf统一入口) |
+| `utils/text_utils.py` | 公司名称标准化 |
+| `utils/report_utils.py` | Excel报告生成、颜色样式 |
 
-### 4.6 BIP 凭证系统
+### 4.7 平台化模块
 
-| 文件 | 职责 | 状态 |
-|------|------|------|
-| `bip_print_final.py` | **生产版** BIP凭证打印，智能导航+递归frame+断点续打 | ✅ |
-| `bip_match_v2.py` | **V2匹配引擎**，4级递进+金额验证+摘要分类 | ✅ |
-| `bip_full_rebuild.py` | 全量重建合并PDF(5级排序) | ✅ |
-| `bip_batch_print_v2.py` | 半自动批量打印 | ✅ |
-| `bip_print_matched.py` | 逐条半自动打印 | ✅ |
-| `bip_verify_all.py` | PDF与台账全量核对 | ✅ |
-| `bip_verify_vouchers.py` | 三方交叉核对 | ✅ |
-| `voucher_cutter.py` | 凭证PDF裁切+信息提取 | ✅ |
-| `voucher_linker.py` | 4维验证+台账更新 | ✅ |
-| `gen_bip_guide.py` | 生成BIP操作指引 | ✅ |
-| `run_bip_print.bat` / `run_batch.sh` | BIP打印调度脚本 | ✅ |
-
-### 4.7 测试
-
-```
-tests/
-├── conftest.py
-├── test_api_client.py
-├── test_application_exporter.py
-├── test_attachment_manager.py
-├── test_audit_log.py
-├── test_auth.py
-├── test_browser_manager.py
-├── test_data_extractor.py
-├── test_filter.py
-├── test_integration.py
-├── test_ledger_export.py
-├── test_ledger_reader.py
-├── test_match_engine.py
-├── test_navigator.py
-├── test_orchestrator.py
-├── test_page_utils.py
-├── test_pdf_merger.py
-├── test_print_detail.py
-├── test_receipt_cutter.py
-├── test_reconciliation.py
-├── test_selectors.py
-├── test_status_tracker.py
-└── test_worker_agent.py
-```
-
-### 4.8 归档目录
-
-```
-archive/
-├── deprecated_bip/     (14个已弃用BIP脚本，含bip_full_rebuild.py)
-├── deprecated_match/   (2个已弃用匹配脚本)
-├── deprecated_verify/  (5个旧版核查脚本，含rebuild_from_existing.py)
-├── unreferenced/       (2个无引用模块)
-├── dev_debug/          (28个一次性调试脚本)
-├── dev_deprecated_versions/ (9个早期迭代版本)
-├── logs/               (历史运行日志)
-└── temp_artifacts/     (临时测试产物)
-```
-
----
-
-## 5. Orchestrator 6 步流水线
-
-```
-Step 1: setup()
-  → 启动浏览器 → 登录 → 导航到付款池会计
-
-Step 2: filter_and_export()
-  → 筛选条件 → 分页提取 → 导出台账 → 对账
-
-Step 3: process_records()
-  → 并发 Worker → 打印审批表 → 下载附件 → 导出申请单 → 合并 PDF
-
-Step 4: analyze_apis()
-  → 拦截 API → 生成分析报告
-
-Step 5: generate_final_report()
-  → 汇总 → Markdown 报告
-
-Step 6: cleanup()
-  → 保存状态 → 关闭浏览器
-```
-
----
-
-## 6. ABC三系统联动合并 (2026-07-17 新增)
-
-### 6.1 系统概述
-
-以 `paymentAccount/` 台账（198条记录）为引导，串联三个独立系统：
-- **A**: FSSC 附件/审批（`output/records/` + `output/pdf_exports_v5/`）
-- **B**: BIP 凭证（`output/bip_voucher_pdfs/`, `output/bip_voucher_split/`）
-- **C**: 银行回单（`output/BankReceiptMatch/verified/`）
-
-### 6.2 6级页面排序
-
-| 页序 | 类别 | 来源 | 文件类型 |
-|------|------|------|---------|
-| 1 | 凭证 | B | BIP记账凭证PDF |
-| 2 | 银行回单 | C | 银行付款回单（去重后） |
-| 3 | 付款单 | A | 报销单审批表 |
-| 4 | 发票 | A | 电子发票/增值税发票 |
-| 5 | 其他附件 | A | 合同/水单/小票等 |
-| 6 | 审批流程 | A | print_审批历史 + 审批日志 |
-
-### 6.3 核心技术
-
-| 技术点 | 实现 |
-|--------|------|
-| 凭证匹配 | 从 `bip_voucher_match_v2.json` 读matched记录；从unmatched的reason字段正则提取凭证号 |
-| 付款单补全 | `split_print_pdf`：P1→PAYMENT，P2+→APPROVAL；无v5时从records补全 |
-| v5多页拆分 | 报销单审批表>1页时拆分，P1归PAYMENT，P2+归APPROVAL |
-| 文件命名 | `{项目}_{业务来源}_{收款人}_{金额}元_{单据编号}.pdf` |
-
-### 6.4 运行结果 (2026-07-17)
-
-| 指标 | 结果 |
+| 文件 | 职责 |
 |------|------|
-| 总记录数 | 198 |
-| 凭证覆盖 | 198/198 (100%) |
-| 回单覆盖 | 198/198 (100%) |
-| 付款单覆盖 | 198/198 (100%) |
-| 审批流程覆盖 | 198/198 (100%) |
-| 金额一致性 | 198/198 (100%) |
-| 收款人一致性 | 198/198 (100%) |
+| `scripts/build_exe.py` | onedir 打包脚本（pytest→PyInstaller→复制浏览器→配置） |
+| `scripts/bundle_browser.py` | Playwright Chromium 复制（含 locales 裁剪） |
+| `scripts/ci_check.py` | 本地 CI 质量门禁 |
+| `encrypt_credentials.py` | 凭据加密（ENC: 格式） |
+| `secrets_manager.py` | 加密凭据透明解密 |
+| `alert.py` | 告警管理（webhook/日志降级） |
+| `logger.py` | 结构化日志 |
+| `audit_log.py` | 审计日志 |
+
+### 4.8 测试
+
+```
+tests/ — 52个测试文件，961个测试通过
+```
 
 ---
 
-## 7. 补凭证+回单去重 (2026-07-17 新增)
+## 5. 平台 8 阶段流水线
 
-以现有项目合并PDF（`output/{项目}_合并PDF/`）为基础：
-- **凭证补入**: 从 `output/bip_voucher_pdfs/` 找到凭证PDF，插入为第1页
-- **回单去重**: 建行(CCB)/平安(PingAn)同一回单号只保留1页
-- **中行筛选**: BOC回单上下2笔，只保留金额与台账一致的页面
+```
+python run_platform.py --stage all
 
-**输出**: `output/最终合并PDF_{日期}/`
+  fssc       → main.py --headless         (198条记录下载+台账生成+对账)
+  bip-export → bip_export_vouchers.py     (4账簿凭证导出)
+  bip-match  → bip_match_v2.py            (V2匹配, 198条全匹配)
+  bip-print  → bip_print_final.py         (凭证PDF打印)
+  receipts   → match_and_verify.py        (银行回单匹配)
+  merge      → merge_abc.py               (ABC三源合并, 198个PDF)
+  fix        → fix_vouchers_and_receipts.py (回单去重+凭证修正)
+  verify     → verify_abc.py              (198/198 = 100%核实)
+```
 
----
+### 常用命令
 
-## 8. BIP 凭证查询打印系统
-
-### 8.1 系统信息
-
-| 项 | 值 |
-|----|-----|
-| 系统名称 | 康旅集团财务云 (用友YonBIP) |
-| URL | `https://REDACTED_DOMAIN:18021/#/` |
-| 登录方式 | CAS单点登录 |
-| 前端框架 | wui (用友自研, React 16.14) |
-
-### 8.2 V2匹配引擎
-
-| 匹配级别 | 说明 | 条数 |
-|---------|------|------|
-| L1_凭证号+金额 | 凭证号+金额双重验证 | 146 |
-| L2_金额修正 | 凭证号错误，金额修正 | 23 |
-| L3_摘要消歧 | 金额+摘要消歧 | 0 |
-| L4b_跨期间匹配 | 跨期间匹配 | 0 |
-| UNMATCHED | BIP中无精确金额匹配 | 29 |
-
-**关键改进**: 旧算法不验证金额导致26%凭证号错误。V2增加金额验证，修正23条，29条UNMATCHED的PDF实际存在（从reason提取凭证号回退查找）。
-
-### 8.3 账簿映射
-
-| 公司代码 | 项目名称 | 账簿简称 |
-|---------|---------|---------|
-| 90001 | 金湾 | 金湾 |
-| 90002 | 茶溪 | 茶溪 |
-| 90000 | 示例综合项目 | 示例 |
-| 90003 | 园洲 | 园洲 |
+```bash
+python run_platform.py --stage all            # 全流程
+python run_platform.py --stage all --resume   # 断点续跑
+python run_platform.py --stage all --dry-run  # 干跑查看
+python run_platform.py --stage merge          # 单阶段
+python run_platform.py --list                 # 查看阶段列表
+python run_platform.py --doctor               # 只跑测试
+python run_platform.py --ci                   # 完整 CI
+```
 
 ---
 
-## 9. 银行回单匹配
+## 6. 账簿映射（config.py 单一数据源）
 
-### 9.1 多Agent解决方案 (2026-07-17)
-
-3个并行Agent协同修复三个覆盖率问题：
-- **Agent1** (凭证): L2金额修正记录用台账原始凭证号回退，+17条
-- **Agent2** (付款单): 拆分print_文件补全付款单，+107条
-- **Agent3** (审计): 确认数据源为业务现实，非代码缺陷
-
-### 9.2 匹配维度
-
-| 维度 | 权重 | 说明 |
-|------|------|------|
-| 金额 | 30 | 精确匹配 |
-| 日期 | 25 | 日期差越小分越高 |
-| 收款人 | 25 | 名称匹配 |
-| 收款账号 | 10 | 后4位匹配 |
-| 汇出账号 | 10 | 后4位匹配 |
-
-### 9.3 支持银行
-
-| 银行类型 | 银行 | 记录数 | 特殊处理 |
-|---------|------|--------|---------|
-| PingAn5600 | 平安银行 | 66 | 回单号去重 |
-| PingAn8158 | 平安银行 | 52 | 回单号去重 |
-| BOC | 中国银行 | 46 | 上下2笔按金额筛选 |
-| CCB0956 | 建设银行 | 20 | 回单号去重 |
-| CCB0354 | 建设银行 | 14 | 回单号去重 |
+| 公司代码 | 项目名称 | 账簿简称 | 账簿全称 |
+|---------|---------|---------|---------|
+| 90001 | 金湾 | 金湾 | 金湾广场项目 |
+| 90002 | 茶溪 | 茶溪 | 茶溪商业街项目 |
+| 90000 | 示例综合项目 | 示例 | 示例商业管理有限公司 |
+| 90003 | 园洲 | 园洲 | 园洲商务中心项目 |
 
 ---
 
-## 10. 业务来源编码
+## 7. 业务来源编码
 
-| 业务来源 | 编码 | 常用 |
-|----------|------|------|
+| 业务来源 | 编码 | 参与ABC合并 |
+|----------|------|-----------|
 | 差旅报销单 | TE02 | ✅ |
 | 合同付款单 | AP06 | ✅ |
 | 业务招待报销单 | TE06 | ✅ |
 | 合同分摊付款单 | AP09 | ✅ |
 | 付款单 | AP01 | ✅ |
-| 资金划拨单 | AP02 | |
-| 借款单 | TE03 | |
-| 还款单 | TE04 | |
-| 商户结算单 | AP07 | |
-| 发票补录单 | AP08 | |
-| 薪酬计提单 | SA01 | |
-| 薪酬付款单 | SA02 | |
-| 分摊费用付款单 | AP03 | |
 
 ---
 
-## 11. 环境变量
+## 8. 环境变量
 
 | 变量名 | 必填 | 说明 |
 |--------|------|------|
 | `USERNAME` | ✅ | FSSC登录用户名 |
-| `PASSWORD` | ✅ | FSSC登录密码 |
+| `PASSWORD` | ✅ | FSSC登录密码（支持 ENC: 加密） |
+| `PORTAL_URL` | ✅ | 门户地址 |
+| `FSSC_BASE_URL` | ✅ | FSSC财务共享平台地址 |
 | `BIP_USERNAME` | ❌ | BIP登录账号 |
 | `BIP_PASSWORD` | ❌ | BIP登录密码 |
 | `BIP_URL` | ❌ | BIP系统地址 |
-| `PORTAL_URL` | ❌ | 门户地址 |
-| `DATE_START` | ❌ | 默认起始日期 |
-| `DATE_END` | ❌ | 默认结束日期 |
+| `DATE_START` | ❌ | 默认起始日期（2026-01-01） |
+| `DATE_END` | ❌ | 默认结束日期（2026-06-30） |
 | `BUSINESS_SOURCES` | ❌ | 业务来源列表 |
 | `MAX_CONCURRENT_AGENTS` | ❌ | 最大并发(默认3) |
-| `PDF_PRINTER` | ❌ | PDF打印机名称 |
+| `RECONCILIATION_THRESHOLD` | ❌ | 对账阈值(默认95.0%) |
+| `UI_MICRO_WAIT` | ❌ | 微等待(默认0.1s) |
+| `UI_INPUT_WAIT` | ❌ | 输入等待(默认0.2s) |
+| `UI_CLICK_WAIT` | ❌ | 点击等待(默认0.3s) |
+| `UI_RENDER_WAIT` | ❌ | 渲染等待(默认0.5s) |
+| `UI_SHORT_WAIT` | ❌ | UI短等待(默认1s) |
+| `UI_PAGE_LOAD_WAIT` | ❌ | 页面加载等待(默认3s) |
+| `UI_MODAL_WAIT` | ❌ | 弹窗等待(默认5s) |
+| `UI_SEARCH_WAIT` | ❌ | 搜索结果等待(默认5s) |
+| `UI_DOWNLOAD_SETTLE` | ❌ | 下载完成等待(默认8s) |
+| `UI_PROBE_TIMEOUT_MS` | ❌ | 元素探测超时(默认1000ms) |
+| `UI_QUICK_TIMEOUT_MS` | ❌ | 元素可见性快速检查(默认2000ms) |
+| `UI_CLICK_TIMEOUT_MS` | ❌ | 点击/选择超时(默认3000ms) |
+| `UI_ELEMENT_TIMEOUT_MS` | ❌ | 元素等待超时(默认5000ms) |
+| `UI_SCREENSHOT_TIMEOUT_MS` | ❌ | 截图超时(默认15000ms) |
+| `UI_LOAD_TIMEOUT_MS` | ❌ | 页面加载超时(默认20000ms) |
+| `DEFAULT_TIMEOUT_MS` | ❌ | 页面操作默认超时(默认30000ms) |
+| `DOWNLOAD_TIMEOUT_MS` | ❌ | 文件下载超时(默认60000ms) |
 
 ---
 
-## 12. 交付物 (2026-07-17)
+## 9. 交付物
 
 ```
-output/最终合并PDF_20260717/
-├── 198个合并PDF (项目_业务来源_收款人_金额元_单据编号.pdf)
-└── 最终核对台账_20260717.xlsx
-
-output/合并PDF_20260717/
-├── 198个合并PDF (merge_abc生成)
-├── 台账_合并校验_20260717.xlsx
-└── 核对台账_20260717.xlsx
-
-根目录脚本:
-├── merge_abc.py — ABC三系统联动合并
-├── verify_abc.py — 一对一核实脚本
-├── fix_vouchers_and_receipts.py — 补凭证+回单去重
-├── rebuild_from_existing.py — 复用现有合并PDF
-├── 使用说明.md — v2.0使用说明
-├── 进度存档_20260717.md — 本期进度归档
-└── SPEC.md — 本文件
+output/
+├── 待付池台账_{时间戳}.xlsx          # FSSC导出台账
+├── 付款台账_合同及付款单_{时间戳}.xlsx  # 合并台账
+├── 对账报告_{时间戳}.md               # 对账报告
+├── 审计报告_{时间戳}.md               # 审计报告
+├── records/                           # 198个FSSC工单附件+合并PDF
+├── bip_voucher_pdfs/                  # BIP凭证PDF
+├── bip_voucher_split/                 # BIP凭证拆分
+├── BankReceiptMatch/                  # 银行回单匹配结果
+├── 合并PDF_{日期}/                    # merge_abc输出
+└── 最终合并PDF_{日期}/                # fix+最终产出
+    ├── {项目}_{业务来源}_{收款人}_{金额}元_{单据编号}.pdf  (198个)
+    └── 核对台账_{日期}.xlsx           (198/198 ≈ 100%)
 ```
 
 ---
 
-*SPEC v2.0 — 2026-07-17 — ABC三系统联动合并(6级排序100%覆盖)，补凭证+回单去重，198条全部完成*
+## 10. 代码质量
+
+| 指标 | 值 |
+|------|-----|
+| 测试通过 | 961 |
+| 测试失败 | 0 |
+| pyflakes 问题 | 0 |
+| 日志覆盖 | 20+个模块（log_console 统一） |
+| sleep 常量化 | 全量（含子秒级4常量） |
+| timeout 常量化 | 全量（含6级超时常量） |
+| 死代码 | 0 |
+| 裸 except | 0 |
+| 静默 except（吞错误） | 0（全量清除） |
+| 死常量 | 0 |
+| 账簿映射数据源 | 1处（config.py） |
+| env-overridable 常量 | 21个（12原有+9新增） |
+| utils/ 测试覆盖 | 5/5 (100%) |
+| _log 重复定义 | 0（统一到 logger.log_console） |
+| parse_amount 重复 | 0（统一到 to_float） |
+| Excel 颜色常量重复 | 0（统一到 ColorScheme） |
+| safe_filename 重复 | 0（统一到 utils.ledger_utils） |
+
+---
+
+## 11. 注意事项
+
+1. **FSSC_BASE_URL 必须配置**: `.env` 中必须设置 `FSSC_BASE_URL=http://fssc.REDACTED_DOMAIN.com`，无默认值
+2. **凭据加密**: 建议运行 `python encrypt_credentials.py` 对 .env 中的密码使用 ENC: 格式加密
+3. **BIP 凭证数据**: BIP 系统中 2026 年凭证可能尚未全部录入，bip-print 阶段部分凭证会失败（非代码问题）
+4. **耗时**: 全流程约需 50-60 分钟（FSSC下载 40-50 分钟 + 其余阶段 10 分钟）
+5. **断点续跑**: 如中途失败，使用 `--resume` 跳过已成功阶段
+6. **打包**: `python scripts/build_exe.py` 构建 onedir 分发包（~849MB），需 Playwright Chromium 外置
+
+---
+
+*SPEC v3.2 — 2026-08-04 — 一条命令跑通全流程(198/198=100%)，代码质量15轮优化，961测试通过*

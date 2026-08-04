@@ -33,7 +33,9 @@ import sys
 import shutil
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Optional
+from utils.ledger_utils import to_float
+from utils.pdf_utils import extract_text_from_page, open_pdf
+from logger import log_error, log_console
 
 try:
     import fitz  # PyMuPDF
@@ -116,7 +118,7 @@ class VoucherCutter:
             VoucherPage列表，每页一个
         """
         if not pdf_path.exists():
-            print(f"  ❌ 文件不存在: {pdf_path}")
+            log_error("凭证裁切", f"文件不存在: {pdf_path}")
             return []
 
         if save and output_dir is None:
@@ -124,12 +126,11 @@ class VoucherCutter:
         if save:
             output_dir.mkdir(parents=True, exist_ok=True)
 
-        doc = fitz.open(str(pdf_path))
+        doc = open_pdf(pdf_path)
         pages = []
 
         for pi in range(doc.page_count):
-            page = doc[pi]
-            text = page.get_text()
+            text = extract_text_from_page(doc, pi)
             vp = self.extract_info(text, pdf_path.name, pi)
             pages.append(vp)
 
@@ -227,7 +228,7 @@ class VoucherCutter:
                 # 合计行后的金额(跳过中文大写)
                 amounts = re.findall(r"(-?[\d,]+\.\d{2})", line)
                 for a in amounts:
-                    val = float(a.replace(",", ""))
+                    val = to_float(a)
                     if val != 0:
                         vp.amounts.append(abs(val))
                 if vp.amounts:
@@ -245,7 +246,7 @@ class VoucherCutter:
                 line = lines[i].strip()
                 amounts = re.findall(r"(-?[\d,]+\.\d{2})", line)
                 for a in amounts:
-                    val = float(a.replace(",", ""))
+                    val = to_float(a)
                     if val != 0:
                         vp.amounts.append(abs(val))
 
@@ -333,7 +334,7 @@ class VoucherLinker:
     def _load_match_v2(self) -> dict:
         """加载V2匹配结果"""
         if not MATCH_V2_FILE.exists():
-            print(f"  ⚠️ 匹配文件不存在: {MATCH_V2_FILE}")
+            log_error("凭证裁切", f"匹配文件不存在: {MATCH_V2_FILE}")
             return {"matched": [], "partial_match": [], "unmatched": []}
 
         with open(MATCH_V2_FILE, "r", encoding="utf-8") as f:
@@ -595,7 +596,7 @@ class VoucherLinker:
 #  主函数
 # ════════════════════════════════════════════════════════════════════
 
-def main():
+def main() -> None:
     import argparse
     parser = argparse.ArgumentParser(description="凭证PDF裁切+关联器")
     parser.add_argument("--pdf", help="单个PDF文件路径")
@@ -633,20 +634,20 @@ def main():
         return
 
     # 裁切+提取+保存 (split方法已内置保存逻辑)
-    print(f"\n📄 处理 {len(pdf_files)} 个PDF文件...")
+    log_console(f"\n📄 处理 {len(pdf_files)} 个PDF文件...", "凭证裁切")
     for pdf_path in pdf_files:
         pages = cutter.split(pdf_path, save=True)
         all_pages.extend(pages)
 
     # 信息提取汇总
     vouchers = [p for p in all_pages if p.is_voucher]
-    print(f"\n📊 信息提取汇总:")
+    print("\n📊 信息提取汇总:")
     print(f"  总页数: {len(all_pages)}")
     print(f"  有效凭证: {len(vouchers)}")
     print(f"  非凭证页: {len(all_pages) - len(vouchers)}")
 
     if vouchers:
-        print(f"\n  凭证详情:")
+        print("\n  凭证详情:")
         for vp in vouchers[:10]:
             print(f"    {vp.book_short or '?'} | {vp.period or '?'} | {vp.voucher_no} "
                   f"| ¥{vp.max_amount:,.2f} | {vp.summary_full[:40]}")
@@ -655,17 +656,17 @@ def main():
 
     # 关联到台账
     if not args.split_only and vouchers:
-        print(f"\n🔗 关联到台账...")
+        print("\n🔗 关联到台账...")
         linker = VoucherLinker()
         results = linker.link(vouchers)
 
-        print(f"\n  关联结果:")
+        print("\n  关联结果:")
         print(f"    ✅ 已关联: {len(results['linked'])}")
         print(f"    ❓ 歧义:   {len(results['ambiguous'])}")
         print(f"    ❌ 孤立:   {len(results['orphan'])}")
 
         if results["linked"]:
-            print(f"\n  关联详情:")
+            print("\n  关联详情:")
             by_level = {}
             for r in results["linked"]:
                 lvl = r.get("关联级别", "?")
@@ -679,14 +680,14 @@ def main():
                       f"→ {r.get('台账单据编号','')} | ¥{r.get('台账付款金额',0):,.2f} | {r.get('关联级别','')}")
 
         if results["orphan"]:
-            print(f"\n  孤立凭证 (无匹配台账):")
+            print("\n  孤立凭证 (无匹配台账):")
             for r in results["orphan"][:5]:
                 print(f"    {r.get('pdf_book','')}_{r.get('pdf_period','')}_{r.get('pdf_voucher_no','')} "
                       f"| ¥{r.get('pdf_amount',0):,.2f} | {r.get('pdf_summary','')[:40]}")
 
         # 放置PDF到records
         if args.place and results["linked"]:
-            print(f"\n📁 放置凭证PDF到records目录...")
+            print("\n📁 放置凭证PDF到records目录...")
             place_result = linker.place_voucher_pdfs(results["linked"])
             print(f"  放置: {place_result['placed']}, 跳过: {place_result['skipped']}, "
                   f"错误: {place_result['errors']}")

@@ -21,15 +21,14 @@ import re
 import json
 from pathlib import Path
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional
-
-import fitz  # PyMuPDF
 
 from receipt_cutter import ReceiptCutter, ReceiptSlice
 from ledger_reader import PaymentRecord
 from utils.text_utils import normalize_company_name
 import config
+from logger import log_error, log_console
 
 
 # ── 项目路径（统一从 config.py 读取） ──
@@ -65,7 +64,8 @@ def _load_bank_accounts():
         try:
             with open(_cfg_path, "r", encoding="utf-8") as f:
                 return _json.load(f)
-        except Exception:
+        except Exception as e:
+            log_error("加载银行账号配置失败", e)
             pass
     return {}
 
@@ -234,7 +234,7 @@ class WeightedMatchEngine:
 
     # ── 建索引 ──
 
-    def build_index(self, pdfs: dict[str, list[str]] | None = None, verbose: bool = True):
+    def build_index(self, pdfs: dict[str, list[str]] | None = None, verbose: bool = True) -> None:
         """
         解析所有回单PDF并建立金额索引。
 
@@ -295,8 +295,7 @@ class WeightedMatchEngine:
                         print(f"      账号 {account}: {os.path.basename(pdf_path)} → "
                               f"{len(slices)} 笔 (付款{pdf_debit}/收款{pdf_credit}/未知{pdf_unknown})")
                 except Exception as e:
-                    if verbose:
-                        print(f"      ⚠️ {os.path.basename(pdf_path)}: {e}")
+                    log_error("回单PDF读取", f"{os.path.basename(pdf_path)}: {e}")
 
             self.amount_index[account] = account_index
             total_items = sum(len(v) for v in account_index.values())
@@ -565,7 +564,7 @@ class WeightedMatchEngine:
         best_error = float('inf')
         trials = [0]  # 用列表避免 nonlocal 作用域问题
 
-        def backtrack(start: int, selected: list[ReceiptSlice], cur_sum: float):
+        def backtrack(start: int, selected: list[ReceiptSlice], cur_sum: float) -> bool:
             nonlocal best_combo, best_error
             n = len(selected)
 
@@ -709,7 +708,7 @@ class WeightedMatchEngine:
         if not candidates:
             return MatchResult(
                 record=record, status="no_match",
-                note=f"无有效候选",
+                note="无有效候选",
             )
 
         # 4. 按总分排序
@@ -781,7 +780,7 @@ class WeightedMatchEngine:
         total = len(records)
 
         if verbose:
-            print(f"\n  🔍 开始匹配 {total} 条记录...")
+            log_console(f"\n  🔍 开始匹配 {total} 条记录...", "回单匹配")
 
         for i, record in enumerate(records):
             result = self.match_one(record)

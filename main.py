@@ -7,7 +7,7 @@ import sys
 import time
 
 from config import validate_config, ensure_directories, MAX_CONCURRENT_AGENTS, DATE_START, DATE_END, BUSINESS_SOURCES
-from logger import log_operation, log_error
+from logger import log_operation, log_error, log_console
 from orchestrator import Orchestrator
 
 
@@ -120,7 +120,7 @@ def print_summary(elapsed: float, orchestrator: Orchestrator) -> None:
         failed = sum(1 for r in orchestrator.worker_results if r.get("overall_status") == "failed")
         partial = sum(1 for r in orchestrator.worker_results if r.get("overall_status") == "partial")
         total = len(orchestrator.worker_results)
-        print(f"  处理结果: 完成{completed}/部分{partial}/失败{failed}/共{total}")
+        log_console(f"  处理结果: 完成{completed}/部分{partial}/失败{failed}/共{total}", "FSSC")
 
     print("=" * 60)
 

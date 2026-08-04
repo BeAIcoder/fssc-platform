@@ -7,6 +7,7 @@ from playwright.async_api import Frame
 
 from bip_printer.constants import PAGE_NAVIGATE_WAIT_S
 from bip_printer.utils import log as _log
+from logger import log_error
 
 
 async def get_pagination_info(frame: Frame) -> dict:
@@ -45,7 +46,8 @@ async def get_pagination_info(frame: Frame) -> dict:
             return {totalRows, currentPageRows, totalPages};
         }""")
         return info or {"totalRows": 0, "currentPageRows": 0, "totalPages": 1}
-    except Exception:
+    except Exception as e:
+        log_error("获取分页信息失败", e)
         return {"totalRows": 0, "currentPageRows": 0, "totalPages": 1}
 
 

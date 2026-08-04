@@ -27,9 +27,9 @@ if _cwd_env.exists() and _cwd_env.resolve() != _env_path.resolve():
 BASE_DIR = _EXE_DIR
 DATA_DIR = _DATA_DIR
 
-# --- 门户与 FSSC 地址 ---
-PORTAL_URL = os.getenv("PORTAL_URL", "")  # 必须在 .env 中配置
-FSSC_BASE_URL = os.getenv("FSSC_BASE_URL", "")  # 必须在 .env 中配置
+# --- 门户与 FSSC 地址（必须在 .env 中配置实际域名） ---
+PORTAL_URL = os.getenv("PORTAL_URL", "")
+FSSC_BASE_URL = os.getenv("FSSC_BASE_URL", "")
 FSSC_URL = FSSC_BASE_URL  # 兼容旧代码
 FSSC_LOGIN_URL = f"{FSSC_BASE_URL}/login"
 
@@ -68,8 +68,30 @@ DEFAULT_TIMEOUT_MS = int(os.getenv("DEFAULT_TIMEOUT_MS", "30000"))  # 页面操�
 VIEWPORT_WIDTH = int(os.getenv("VIEWPORT_WIDTH", "1920"))
 VIEWPORT_HEIGHT = int(os.getenv("VIEWPORT_HEIGHT", "1080"))
 
+# --- UI 操作等待时间（秒）—— 集中管理避免散落的魔法数字 ---
+UI_MICRO_WAIT   = float(os.getenv("UI_MICRO_WAIT", "0.1"))    # 微等待：清空输入框后
+UI_INPUT_WAIT   = float(os.getenv("UI_INPUT_WAIT", "0.2"))    # 输入等待：填充值后
+UI_CLICK_WAIT   = float(os.getenv("UI_CLICK_WAIT", "0.3"))    # 点击等待：滚动定位后
+UI_RENDER_WAIT  = float(os.getenv("UI_RENDER_WAIT", "0.5"))   # 渲染等待：UI变化后
+UI_SHORT_WAIT = float(os.getenv("UI_SHORT_WAIT", "1"))         # 短等待（点击后动画）
+UI_PAGE_LOAD_WAIT = float(os.getenv("UI_PAGE_LOAD_WAIT", "3")) # 页面加载等待
+UI_MODAL_WAIT = float(os.getenv("UI_MODAL_WAIT", "5"))        # 弹窗加载等待
+UI_SEARCH_WAIT = float(os.getenv("UI_SEARCH_WAIT", "5"))      # 搜索结果渲染等待
+UI_DOWNLOAD_SETTLE = float(os.getenv("UI_DOWNLOAD_SETTLE", "8"))  # 下载完成等待
+
+# --- Playwright 超时（毫秒）—— 集中管理避免散落的魔法数字 ---
+UI_PROBE_TIMEOUT_MS = int(os.getenv("UI_PROBE_TIMEOUT_MS", "1000"))    # 元素探测（快速失败）
+UI_QUICK_TIMEOUT_MS = int(os.getenv("UI_QUICK_TIMEOUT_MS", "2000"))    # 元素可见性快速检查
+UI_CLICK_TIMEOUT_MS = int(os.getenv("UI_CLICK_TIMEOUT_MS", "3000"))     # 点击/选择等待
+UI_ELEMENT_TIMEOUT_MS = int(os.getenv("UI_ELEMENT_TIMEOUT_MS", "5000")) # 元素等待
+UI_SCREENSHOT_TIMEOUT_MS = int(os.getenv("UI_SCREENSHOT_TIMEOUT_MS", "15000")) # 截图超时
+UI_LOAD_TIMEOUT_MS = int(os.getenv("UI_LOAD_TIMEOUT_MS", "20000"))      # 页面加载超时
+
 # --- PDF 与打印 ---
 PDF_PRINTER = os.getenv("PDF_PRINTER", "Microsoft Print to PDF")
+
+# --- 对账 ---
+RECONCILIATION_THRESHOLD = float(os.getenv("RECONCILIATION_THRESHOLD", "95.0"))  # 对账匹配率阈值(%)
 
 # --- 告警 ---
 WECHAT_WEBHOOK_URL = os.getenv("WECHAT_WEBHOOK_URL", "")
@@ -89,7 +111,7 @@ FILE_LOG_LEVEL = os.getenv("FILE_LOG_LEVEL", "DEBUG").upper()
 PERFORMANCE_TRACKING = os.getenv("PERFORMANCE_TRACKING", "0") == "1"
 
 
-def log_operation_safe(operation: str, detail: str = ""):
+def log_operation_safe(operation: str, detail: str = "") -> None:
     """config 模块内的简单日志输出，避免循环导入 logger。"""
     import sys
     print(f"[CONFIG] {operation} | {detail}", file=sys.stderr)
@@ -121,6 +143,40 @@ def _load_company_code_map() -> dict[str, str]:
         except Exception as e:
             log_operation_safe("加载公司代码映射", f"文件读取失败，使用默认映射: {e}")
     return default_map
+
+
+# --- 账簿映射（单一数据源，所有模块统一引用） ---
+# 账簿全称 → 简称
+BOOK_FULL_TO_SHORT: dict[str, str] = {
+    "金湾广场项目": "金湾",
+    "茶溪商业街项目": "茶溪",
+    "示例商业管理有限公司": "示例",
+    "园洲商务中心项目": "园洲",
+}
+# 简称 → 全称
+BOOK_SHORT_TO_FULL: dict[str, str] = {v: k for k, v in BOOK_FULL_TO_SHORT.items()}
+# 公司代码 → 简称
+CODE_TO_BOOK_SHORT: dict[str, str] = {
+    "90001": "金湾",
+    "90002": "茶溪",
+    "90000": "示例",
+    "90003": "园洲",
+}
+# 项目关键词 → 简称（用于从台账项目名匹配账簿）
+PROJECT_TO_BOOK_SHORT: dict[str, str] = {
+    "金湾": "金湾",
+    "茶溪": "茶溪",
+    "示例商业": "示例",
+    "示例综合项目": "示例",
+    "园洲": "园洲",
+}
+# 全部账簿列表（全称, 简称）按顺序排列
+BOOKS: list[tuple[str, str]] = [
+    ("金湾广场项目", "金湾"),
+    ("茶溪商业街项目", "茶溪"),
+    ("示例商业管理有限公司", "示例"),
+    ("园洲商务中心项目", "园洲"),
+]
 
 
 def is_yunnan_record(record: dict) -> bool:
@@ -155,12 +211,12 @@ def is_yunnan_record(record: dict) -> bool:
 COMPANY_CODE_MAP: dict[str, str] = _load_company_code_map()
 
 
-def ensure_directories():
+def ensure_directories() -> None:
     for d in [OUTPUT_DIR, DOWNLOAD_DIR, LOG_DIR]:
         d.mkdir(parents=True, exist_ok=True)
 
 
-def validate_config():
+def validate_config() -> None:
     """校验配置项完整性与格式，返回错误列表。"""
     errors: list[str] = []
 

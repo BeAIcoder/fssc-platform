@@ -3,7 +3,6 @@
 import asyncio
 import sys
 import os
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -14,7 +13,6 @@ from filter import DataFilter
 from data_extractor import DataExtractor
 from ledger_export import LedgerExporter
 from config import DATE_START, DATE_END, BUSINESS_SOURCES, OUTPUT_DIR
-from logger import log_operation, log_error
 from datetime import datetime
 
 
@@ -105,7 +103,7 @@ async def main():
             json.dump(all_records, f, ensure_ascii=False, indent=2)
 
         print(f"\n{'=' * 70}")
-        print(f"  台账生成完成！")
+        print("  台账生成完成！")
         print(f"  云南项目台账: {yunnan_path}")
         print(f"  全部记录台账: {all_path}")
         print(f"  CSV格式: {csv_path}")

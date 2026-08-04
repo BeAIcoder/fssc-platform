@@ -74,10 +74,8 @@ DISK_SPACE_CRITICAL_BYTES: int = 100 * 1024 * 1024  # 100 MB
 
 # ---- 超时与等待 ----
 PDF_DOWNLOAD_TIMEOUT_S: int = 60            # 单条凭证 PDF 下载超时（秒）
-PDF_BATCH_TIMEOUT_PER_VOUCHER_S: int = 2    # 批量打印每条额外超时（秒）
 PAGE_NAVIGATE_WAIT_S: int = 2               # 翻页后等待加载（秒）
 BATCH_PRINT_WAIT_S: int = 30                # 批量打印后浏览器保持打开（秒）
-MIN_DISK_FREE_MB: int = 500                 # 最低磁盘剩余空间（MB）
 
 # ---- 重试 ----
 SINGLE_VOUCHER_MAX_RETRIES: int = 3         # 单条凭证最大重试次数

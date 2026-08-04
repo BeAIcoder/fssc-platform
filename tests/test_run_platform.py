@@ -27,9 +27,10 @@ def test_load_config_returns_stages():
     names = [s["name"] for s in stages]
     assert "bip-match" in names
     assert "merge" in names
-    # fssc 默认关闭
+    # fssc 默认启用（全流程一键运行）
     fssc = next(s for s in stages if s["name"] == "fssc")
-    assert fssc["enabled"] is False
+    assert fssc["enabled"] is True
+    assert fssc["args"] == "--headless"
 
 
 def test_list_emits_stage_names(capsys):

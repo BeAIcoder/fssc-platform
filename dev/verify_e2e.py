@@ -1,15 +1,13 @@
-"""端到端组件验证脚本。"""
+"""端到端组件验证脚本。
+
+验证各模块可正常导入，确认依赖关系无循环引用。
+"""
 from orchestrator import Orchestrator
-from worker_agent import WorkerAgent
-from print_worker import PrintWorker, PrintResult
-from attachment_manager import AttachmentManager, AttachmentInfo
-from pdf_merger import PDFMerger, MergeResult
-from status_tracker import StatusTracker, RecordStatus, ProcessingProgress
-from audit_log import AuditLogger, AuditEntry
-from reconciliation import ReconciliationEngine, ReconciliationResult, ReconciliationReport
+from pdf_merger import PDFMerger
+from status_tracker import StatusTracker
+from audit_log import AuditLogger
+from reconciliation import ReconciliationEngine
 from ledger_export import LedgerExporter
-from api_analyzer import APIAnalyzer, CapturedRequest
-from api_client import APIClient
 import tempfile, os
 
 # 1. Orchestrator
@@ -36,7 +34,7 @@ print(f"Ledger after update: remark={loaded2[0].get('备注', '')}")
 
 # 4. PDFMerger
 merger = PDFMerger()
-print(f"PDFMerger created OK")
+print("PDFMerger created OK")
 
 # 5. AuditLogger
 auditor = AuditLogger(tmpdir)
@@ -54,10 +52,10 @@ progress = tracker.get_progress()
 print(f"StatusTracker: total={progress.total_records}, completed={progress.completed}, pending={progress.pending}")
 
 # 7. APIAnalyzer & APIClient
-print(f"APIAnalyzer and APIClient imported OK")
+print("APIAnalyzer and APIClient imported OK")
 
 # 8. PrintWorker & WorkerAgent & AttachmentManager
-print(f"PrintWorker, WorkerAgent, AttachmentManager imported OK")
+print("PrintWorker, WorkerAgent, AttachmentManager imported OK")
 
 # 9. CLI args
 from main import parse_args

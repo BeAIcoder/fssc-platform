@@ -9,6 +9,7 @@ from urllib.parse import quote
 from playwright.async_api import Frame, Page
 
 from browser_manager import BrowserManager
+import config
 from config import FSSC_BASE_URL
 from logger import log_operation, log_error, log_audit
 
@@ -133,7 +134,7 @@ class ApplicationExporter:
                         for i in range(count):
                             try:
                                 el = elements.nth(i)
-                                if not await el.is_visible(timeout=1000):
+                                if not await el.is_visible(timeout=config.UI_PROBE_TIMEOUT_MS):
                                     continue
                                 text = (await el.inner_text()).strip()
                                 onclick = await el.get_attribute("onclick") or ""
@@ -142,9 +143,11 @@ class ApplicationExporter:
                                 if key and key not in seen:
                                     seen.add(key)
                                     links.append({"text": text, "onclick": onclick, "href": href})
-                            except Exception:
+                            except Exception as e:
+                                log_error("查找申请单链接元素失败", e)
                                 continue
-                    except Exception:
+                    except Exception as e:
+                        log_error("查找申请单链接选择器失败", e)
                         continue
         except Exception as e:
             log_error("查找申请单链接异常", e)
@@ -193,10 +196,11 @@ class ApplicationExporter:
             try:
                 full_url = self._normalize_url(apply_url)
                 await apply_page.goto(full_url, wait_until="domcontentloaded")
-                await asyncio.sleep(3)
+                await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                 try:
-                    await apply_page.wait_for_load_state("networkidle", timeout=30000)
-                except Exception:
+                    await apply_page.wait_for_load_state("networkidle", timeout=config.DEFAULT_TIMEOUT_MS)
+                except Exception as e:
+                    log_error("等待申请单页面加载失败", e)
                     pass
 
                 apply_pdf_name = f"{document_no}_{type_name}_{index + 1}.pdf"
@@ -261,10 +265,11 @@ class ApplicationExporter:
             apply_page = await context.new_page()
             try:
                 await apply_page.goto(apply_url, wait_until="domcontentloaded")
-                await asyncio.sleep(3)
+                await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                 try:
-                    await apply_page.wait_for_load_state("networkidle", timeout=30000)
-                except Exception:
+                    await apply_page.wait_for_load_state("networkidle", timeout=config.DEFAULT_TIMEOUT_MS)
+                except Exception as e:
+                    log_error("等待申请单页面加载失败", e)
                     pass
 
                 apply_pdf_name = f"{document_no}_{type_name}.pdf"
@@ -315,10 +320,11 @@ class ApplicationExporter:
             print_page = await context.new_page()
             try:
                 await print_page.goto(print_url, wait_until="domcontentloaded")
-                await asyncio.sleep(3)
+                await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                 try:
-                    await print_page.wait_for_load_state("networkidle", timeout=30000)
-                except Exception:
+                    await print_page.wait_for_load_state("networkidle", timeout=config.DEFAULT_TIMEOUT_MS)
+                except Exception as e:
+                    log_error("等待审批历史页面加载失败", e)
                     pass
 
                 approval_pdf_name = f"{document_no}_{type_name}_审批表_{index + 1}.pdf"

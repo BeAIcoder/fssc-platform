@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from ledger_export import COMPANY_CODE_MAP, get_project_name
 from logger import log_operation, log_error, log_audit
 from page_utils import recover_from_error
+import config
 from print_detail import DetailPageHandler
 
 if TYPE_CHECKING:
@@ -195,7 +196,7 @@ class WorkerAgent:
             except Exception as e:
                 if detail_attempt < 1:
                     log_operation(f"Worker-{self.agent_id}", f"详情页打开失败，等待重试: {e}")
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
                     continue
                 else:
                     raise

@@ -30,13 +30,11 @@ def find_playwright_browsers_path() -> Path:
         if p.exists():
             return p
 
-    # 尝试通过 playwright 内部 API 获取
+    # 尝试通过 playwright 内部 API 获取（当前仅用默认路径，保留try结构以备扩展）
     try:
-        from playwright._impl._driver import compute_driver_executable
-        # playwright 1.40+ 的浏览器路径逻辑
-        driver_dir = Path(compute_driver_executable()).parent
-        # 浏览器通常在 driver 的上级目录的 browsers 下
+        # playwright 1.40+ 的浏览器路径逻辑可通过 compute_driver_executable() 获取
         # 但更可靠的方式是直接查默认路径
+        pass
     except Exception:
         pass
 
@@ -90,15 +88,15 @@ def main():
     # 定位浏览器
     browsers_path = find_playwright_browsers_path()
     if not browsers_path or not browsers_path.exists():
-        print(f"[错误] 未找到 Playwright 浏览器目录。")
-        print(f"  请确认已执行: playwright install chromium")
-        print(f"  或设置环境变量 PLAYWRIGHT_BROWSERS_PATH")
+        print("[错误] 未找到 Playwright 浏览器目录。")
+        print("  请确认已执行: playwright install chromium")
+        print("  或设置环境变量 PLAYWRIGHT_BROWSERS_PATH")
         sys.exit(1)
 
     chromium_dir = find_chromium_dir(browsers_path)
     if not chromium_dir:
         print(f"[错误] 在 {browsers_path} 中未找到 chromium 目录。")
-        print(f"  请执行: playwright install chromium")
+        print("  请执行: playwright install chromium")
         sys.exit(1)
 
     print(f"[info] 源浏览器: {chromium_dir}")
@@ -112,6 +110,20 @@ def main():
 
     target.mkdir(parents=True, exist_ok=True)
     shutil.copytree(chromium_dir, dest)
+
+    # 裁剪 locales：只保留中文和英文（省 ~42MB）
+    locales_dir = dest / "chrome-win64" / "locales"
+    if not locales_dir.exists():
+        locales_dir = dest / "chrome-win" / "locales"
+    if locales_dir.exists():
+        keep = {"zh.pak", "zh-CN.pak", "zh-TW.pak", "en.pak", "en-US.pak", "en-GB.pak"}
+        removed = 0
+        for pak in locales_dir.glob("*.pak"):
+            if pak.name not in keep:
+                pak.unlink()
+                removed += 1
+        if removed:
+            print(f"[info] 裁剪 locales: 删除 {removed} 个非中英文语言包 (省 ~{removed * 0.2:.0f}MB)")
 
     # 验证
     # Windows: chrome-win/chrome.exe
@@ -129,7 +141,7 @@ def main():
         print(f"[成功] 浏览器已复制 ({size_mb:.0f} MB)")
         print(f"  路径: {dest}")
     else:
-        print(f"[警告] 浏览器已复制但未找到可执行文件，请检查目录结构。")
+        print("[警告] 浏览器已复制但未找到可执行文件，请检查目录结构。")
         print(f"  期望: {exe_candidates[0]}")
 
     # 写入标记文件（供 EXE 启动时验证）
