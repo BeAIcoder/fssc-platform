@@ -404,8 +404,9 @@ class WeightedMatchEngine:
         """
         收款账号匹配评分 (满分10)。
         完全匹配 → 10
-        后6位匹配 → 8
-        后4位匹配 → 6
+        后6位匹配（仅两侧等长时）→ 8
+        后4位匹配已移除：尾4位碰撞概率高（同银行同批次开户），
+        6分足以把错误候选推过及格阈值，造成误配。
         不匹配 → 0
         """
         max_score = self.weights["account"]
@@ -419,13 +420,11 @@ class WeightedMatchEngine:
         if la == ra:
             return max_score
 
-        if len(la) >= 6 and len(ra) >= 6:
+        # 尾号匹配仅允许两侧等长（截断/补零场景已由完全匹配外的
+        # endswith 兜底覆盖不到此处，等长不同串的尾号相同大概率是碰撞）
+        if len(la) == len(ra) and len(la) >= 6:
             if la[-6:] == ra[-6:]:
                 return max_score * 0.8
-
-        if len(la) >= 4 and len(ra) >= 4:
-            if la[-4:] == ra[-4:]:
-                return max_score * 0.6
 
         return 0.0
 
@@ -593,9 +592,8 @@ class WeightedMatchEngine:
                 if backtrack(i + 1, selected, new_sum):
                     return True
                 selected.pop()
-                # 同金额跳过（去重加速）
-                while i + 1 < len(all_candidates) and all_candidates[i + 1].amount == s.amount:
-                    i += 1
+                # 注：原"同金额跳过"（while i+1 ... i+=1）为无效死代码——
+                # Python for 循环变量由迭代器控制，循环内修改不生效，已移除。
             return False
 
         found = backtrack(0, [], 0.0)
@@ -655,12 +653,15 @@ class WeightedMatchEngine:
         # 2. 在该账号的索引中按金额查找（宽容差范围）
         account_index = self.amount_index.get(account, {})
         if not account_index:
-            # 尝试其他映射（备选账号格式）
-            for acc_key in self.amount_index:
-                if acc_key.endswith(account[-8:]) or account.endswith(acc_key[-8:]):
-                    account_index = self.amount_index[acc_key]
-                    account = acc_key
-                    break
+            # 尝试其他映射（备选账号格式）：
+            # 仅当账号满 8 位时才做尾号归并——account 不足 8 位时
+            # account[-8:] 退化为全串后缀匹配，可能映射到错误账号
+            if len(account) >= 8:
+                for acc_key in self.amount_index:
+                    if acc_key.endswith(account[-8:]) or account.endswith(acc_key[-8:]):
+                        account_index = self.amount_index[acc_key]
+                        account = acc_key
+                        break
 
         if not account_index:
             return MatchResult(
@@ -810,8 +811,10 @@ class WeightedMatchEngine:
 
                         # 直接覆盖已有文件（避免多次运行产生 _1, _2... 递增编号的重复文件）
                         cutter = ReceiptCutter(source_pdf)
-                        cutter.cut_and_save(result.best_slice, str(out_path))
-                        cutter.close()
+                        try:
+                            cutter.cut_and_save(result.best_slice, str(out_path))
+                        finally:
+                            cutter.close()  # 裁切异常也必须释放 PDF 句柄
                         result.output_pdf = out_path.name
                         if result.status == "multi_candidate":
                             result.note += f" | 已保存最佳候选: {out_path.name}"

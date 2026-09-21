@@ -137,15 +137,33 @@ class ABCVerifier:
 
         return is_ordered, page_categories
 
+    # 金额标签（用于标签邻近提取，扩大召回同时不误抓裸整数）
+    _AMOUNT_LABELS = ("金额", "小写", "合计", "总计", "价款",
+                      "付款", "报销", "费用", "￥", "¥")
+
     @staticmethod
     def extract_amounts_from_pdf(doc: fitz.Document) -> list[float]:
-        """从PDF全文中提取所有金额数字。"""
+        """从PDF中提取金额数字（仅带小数位的数字 + 金额标签邻近值）。
+
+        设计说明（防误判）：裸整数（年份 2026、单据编号片段、页码、序号）
+        一律不参与——旧实现抓全文所有数字，台账 1234.56 会被 PDF 里任意
+        "1234"（序号/年份片段）误判为"金额一致"，校验形同虚设。
+        """
         full_text = ""
         for i in range(doc.page_count):
             full_text += extract_text_from_page(doc, i)
 
         amounts = set()
-        for m in re.finditer(r'(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)', full_text):
+        # 带小数位的数字（含千分位），财务单据金额几乎都打印两位小数
+        for m in re.finditer(r'(\d{1,3}(?:,\d{3})+\.\d{1,2}|\d+\.\d{1,2})', full_text):
+            val = to_float(m.group(1))
+            if val > 0.01:
+                amounts.add(val)
+        # 金额标签邻近值（允许无小数，如「金额：5000」）
+        labels = "|".join(ABCVerifier._AMOUNT_LABELS)
+        for m in re.finditer(
+                rf'(?:{labels})[^\d\n]{{0,10}}(\d[\d,]*(?:\.\d{{1,2}})?)',
+                full_text):
             val = to_float(m.group(1))
             if val > 0.01:
                 amounts.add(val)
@@ -356,58 +374,54 @@ class ABCVerifier:
                 log_error("ABC核实", f"{doc_no} 打开失败: {e}")
                 continue
 
-            page_count = doc.page_count
+            try:
+                page_count = doc.page_count
 
-            order_ok, page_cats = self.verify_page_order(doc)
-            order_detail = " | ".join(f"P{i+1}:{c}" for i, c in enumerate(page_cats[:10]))
-            if page_count > 10:
-                order_detail += f" | ... (共{page_count}页)"
+                order_ok, page_cats = self.verify_page_order(doc)
+                order_detail = " | ".join(f"P{i+1}:{c}" for i, c in enumerate(page_cats[:10]))
+                if page_count > 10:
+                    order_detail += f" | ... (共{page_count}页)"
 
-            pdf_amounts = self.extract_amounts_from_pdf(doc)
-            amount_match = False
-            amount_detail = ""
-            if amount > 0:
-                for pa in pdf_amounts:
-                    if abs(pa - amount) < config.AMOUNT_TOLERANCE:
-                        amount_match = True
-                        break
-                if not amount_match:
+                pdf_amounts = self.extract_amounts_from_pdf(doc)
+                amount_match = False
+                amount_detail = ""
+                if amount > 0:
                     for pa in pdf_amounts:
-                        if abs(pa - round(amount)) < 1:
+                        if abs(pa - amount) <= config.AMOUNT_TOLERANCE:
                             amount_match = True
                             break
-                if amount_match:
-                    amount_detail = f"台账{amount:.2f}元 在PDF中找到"
+                    if amount_match:
+                        amount_detail = f"台账{amount:.2f}元 在PDF中找到"
+                    else:
+                        closest = min(pdf_amounts, key=lambda x: abs(x - amount)) if pdf_amounts else 0
+                        amount_detail = f"台账{amount:.2f}元 PDF中最接近={closest:.2f}"
                 else:
-                    closest = min(pdf_amounts, key=lambda x: abs(x - amount)) if pdf_amounts else 0
-                    amount_detail = f"台账{amount:.2f}元 PDF中最接近={closest:.2f}"
-            else:
-                amount_detail = "台账金额为0"
+                    amount_detail = "台账金额为0"
 
-            pdf_payees = self.extract_payees_from_pdf(doc)
-            payee_match = False
-            payee_detail = ""
-            if payee:
-                if payee in str(pdf_payees):
-                    payee_match = True
-                else:
-                    short_payee = payee[:4] if len(payee) >= 4 else payee
-                    full_text = ""
-                    for j in range(min(doc.page_count, 5)):
-                        full_text += extract_text_from_page(doc, j)
-                    if short_payee in full_text:
+                pdf_payees = self.extract_payees_from_pdf(doc)
+                payee_match = False
+                payee_detail = ""
+                if payee:
+                    if payee in str(pdf_payees):
                         payee_match = True
+                    else:
+                        short_payee = payee[:4] if len(payee) >= 4 else payee
+                        full_text = ""
+                        for j in range(min(doc.page_count, 5)):
+                            full_text += extract_text_from_page(doc, j)
+                        if short_payee in full_text:
+                            payee_match = True
 
-                if payee_match:
-                    payee_detail = f"台账[{payee[:20]}] 在PDF中找到"
+                    if payee_match:
+                        payee_detail = f"台账[{payee[:20]}] 在PDF中找到"
+                    else:
+                        payee_detail = f"台账[{payee[:20]}] PDF中未找到"
                 else:
-                    payee_detail = f"台账[{payee[:20]}] PDF中未找到"
-            else:
-                payee_detail = "台账收款人为空"
+                    payee_detail = "台账收款人为空"
 
-            doc_no_match = doc_no in pdf_path.name
-
-            doc.close()
+                doc_no_match = doc_no in pdf_path.name
+            finally:
+                doc.close()
 
             all_ok = (order_ok and amount_match and payee_match and doc_no_match
                       and file_size_kb > 1 and page_count > 0)
@@ -461,7 +475,7 @@ class ABCVerifier:
         print("\n" + "=" * 70)
         print("  一对一核实报告 — 运行摘要")
         print("=" * 70)
-        pct = lambda n: "{n}/{total} ({n/total*100:.1f}%)" if total > 0 else "0/0"
+        pct = lambda n: f"{n}/{total} ({n/total*100:.1f}%)" if total > 0 else "0/0"
         print(f"  总记录数:       {total}")
         print(f"  文件存在:       {pct(file_exists)}")
         log_console(f"  ✅全部通过:     {pct(all_pass)}", _LOG_OP)

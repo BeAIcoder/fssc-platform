@@ -83,8 +83,13 @@ class VoucherFixer:
         """构建 {单据编号 → (账簿, 期间, 凭证号)} 索引。"""
         if not self.bip_match_json.exists():
             return {}
-        with open(self.bip_match_json, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(self.bip_match_json, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            # 上游非原子写损坏时降级为空索引，不中断整体流程
+            log_error(f"读取BIP匹配JSON失败 ({self.bip_match_json.name})", e)
+            return {}
         idx = {}
         for item in data.get("matched", []) + data.get("partial_match", []):
             doc = item.get("单据编号", "")
@@ -126,8 +131,12 @@ class VoucherFixer:
         """构建 {单据编号 → (bank_type, payment_no)} 索引。"""
         if not self.receipt_match_json.exists():
             return {}
-        with open(self.receipt_match_json, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(self.receipt_match_json, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            log_error(f"读取回单匹配JSON失败 ({self.receipt_match_json.name})", e)
+            return {}
         idx = {}
         for item in data:
             doc = item.get("document_no", "")
@@ -165,6 +174,7 @@ class VoucherFixer:
         """
         keep = []
         seen_receipt_nos = set()
+        last_receipt_no = None  # 连续同号页 = 同一张跨页回单，全部保留
 
         for i in range(doc.page_count):
             text = extract_text_from_page(doc, i)
@@ -173,6 +183,7 @@ class VoucherFixer:
             is_receipt = bool(re.search(r'回单|付款回单|收付款业务回单', text))
             if not is_receipt:
                 keep.append(i)
+                last_receipt_no = None
                 continue
 
             # 提取回单号
@@ -181,16 +192,21 @@ class VoucherFixer:
             if m:
                 receipt_no = m.group(1)
             if not receipt_no:
-                m = re.search(r'(?:验证码|回单凭证).*?(\d{6,})', text)
+                # 兜底：标签紧邻的数字（限长防抓到无关长数字串）
+                m = re.search(r'(?:验证码|回单凭证)号?[：:]?\s*(\d{6,20})', text)
                 if m:
                     receipt_no = m.group(1)
 
-            if receipt_no and receipt_no in seen_receipt_nos:
-                # 已见过此回单号，跳过（去重）
-                continue
-
             if receipt_no:
+                if receipt_no == last_receipt_no:
+                    # 与上一页同号：同一张回单的跨页后续页，保留（防丢页）
+                    keep.append(i)
+                    continue
+                if receipt_no in seen_receipt_nos:
+                    # 非连续再次出现同号 = 重复导出的回单，跳过去重
+                    continue
                 seen_receipt_nos.add(receipt_no)
+            last_receipt_no = receipt_no
 
             # 中行特殊处理：检查页面中金额是否在多笔中
             if bank_type == "BOC":
@@ -221,47 +237,54 @@ class VoucherFixer:
             # 1. 凭证页（如果提供）— 去重
             if voucher_pdf and voucher_pdf.exists():
                 src = open_pdf(voucher_pdf)
-                for pi in range(src.page_count):
-                    text = extract_text_from_page(src, pi).strip()
-                    fp = hashlib.sha256(text[:500].encode()).hexdigest() if text else ""
-                    if fp and fp in seen_hashes:
-                        continue  # 跳过重复凭证页
-                    if fp:
-                        seen_hashes.add(fp)
-                    out.insert_pdf(src, from_page=pi, to_page=pi)
-                src.close()
+                try:
+                    for pi in range(src.page_count):
+                        text = extract_text_from_page(src, pi).strip()
+                        # 全文 hash 防截断碰撞（同模板页前 500 字相同、差异在
+                        # 500 字之后时，截断指纹会把不同页误判为重复而丢页）
+                        fp = hashlib.sha256(text.encode()).hexdigest() if text else ""
+                        if fp and fp in seen_hashes:
+                            continue  # 跳过重复凭证页
+                        if fp:
+                            seen_hashes.add(fp)
+                        out.insert_pdf(src, from_page=pi, to_page=pi)
+                finally:
+                    src.close()
 
             # 2. 源PDF（去重回单）
             src = open_pdf(source_pdf)
-            keep_pages = self.dedup_receipt_pages(src, bank_type)
+            try:
+                keep_pages = self.dedup_receipt_pages(src, bank_type)
 
-            # 中行额外筛选：只保留金额与台账匹配的回单页
-            if bank_type == "BOC" and ledger_amount > 0:
-                filtered_keep = []
-                for idx in keep_pages:
-                    text = extract_text_from_page(src, idx)
-                    is_receipt = bool(re.search(r'回单|付款回单|收付款业务回单', text))
-                    if is_receipt:
-                        amounts = re.findall(r'(?:金额|付款金额|交易金额).*?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)', text)
-                        page_amounts = [to_float(a) for a in amounts]
-                        matched = any(abs(a - ledger_amount) <= ledger_amount * 0.01
-                                      for a in page_amounts if a > 0)
-                        if matched or not amounts:
+                # 中行额外筛选：只保留金额与台账匹配的回单页
+                if bank_type == "BOC" and ledger_amount > 0:
+                    filtered_keep = []
+                    for idx in keep_pages:
+                        text = extract_text_from_page(src, idx)
+                        is_receipt = bool(re.search(r'回单|付款回单|收付款业务回单', text))
+                        if is_receipt:
+                            amounts = re.findall(r'(?:金额|付款金额|交易金额).*?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)', text)
+                            page_amounts = [to_float(a) for a in amounts]
+                            matched = any(abs(a - ledger_amount) <= ledger_amount * 0.01
+                                          for a in page_amounts if a > 0)
+                            if matched or not amounts:
+                                filtered_keep.append(idx)
+                        else:
                             filtered_keep.append(idx)
-                    else:
-                        filtered_keep.append(idx)
-                keep_pages = filtered_keep
+                    keep_pages = filtered_keep
 
-            # 插入保留的页面 — 全局去重
-            for idx in keep_pages:
-                text = extract_text_from_page(src, idx).strip()
-                fp = hashlib.sha256(text[:500].encode()).hexdigest() if text else ""
-                if fp and fp in seen_hashes:
-                    continue  # 跳过与已插入页面重复的页
-                if fp:
-                    seen_hashes.add(fp)
-                out.insert_pdf(src, from_page=idx, to_page=idx)
-            src.close()
+                # 插入保留的页面 — 全局去重
+                for idx in keep_pages:
+                    text = extract_text_from_page(src, idx).strip()
+                    # 全文 hash（同凭证页，防截断碰撞丢页）
+                    fp = hashlib.sha256(text.encode()).hexdigest() if text else ""
+                    if fp and fp in seen_hashes:
+                        continue  # 跳过与已插入页面重复的页
+                    if fp:
+                        seen_hashes.add(fp)
+                    out.insert_pdf(src, from_page=idx, to_page=idx)
+            finally:
+                src.close()
 
             if out.page_count == 0:
                 out.close()
@@ -464,7 +487,8 @@ class VoucherFixer:
         print("  最终处理报告")
         print("=" * 70)
         print(f"  总记录数:       {t}")
-        print(f"  凭证补充:       {stats['v_ok']}/{t} ({stats['v_ok']/t*100:.1f}%)")
+        print(f"  凭证补充:       {stats['v_ok']}/{t} ({stats['v_ok']/t*100:.1f}%)" if t
+              else "  凭证补充:       0/0（台账为空）")
         log_console(f"  回单去重(CCB):  {stats['receipt_dedup']}条", _LOG_OP)
         print(f"  中行筛选(BOC):  {stats['boc_filter']}条")
         print(f"  输出目录:       {dest}")

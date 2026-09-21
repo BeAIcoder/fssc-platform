@@ -24,6 +24,7 @@
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 from datetime import datetime
@@ -85,8 +86,10 @@ class BipMatchEngine:
         self.old_match_file = self.v2_match_file  # [2026-07-17] V1已废弃归档，旧基线现为V2自身(自比对)
         self.new_match_file = self.v2_match_file
 
-        # 金额匹配容差
-        self.amount_tolerance = amount_tolerance if amount_tolerance is not None else 1.0
+        # 金额匹配容差（默认与全局对账口径一致：config.AMOUNT_TOLERANCE=0.01 元。
+        # 旧默认 1.0 元过宽：凭证号+金额双重验证下，差 0.5 元的不同凭证会被判一致）
+        self.amount_tolerance = amount_tolerance if amount_tolerance is not None \
+            else config.AMOUNT_TOLERANCE
 
     # ════════════════════════════════════════════════════════════════════
     #  金额与文本工具
@@ -228,7 +231,12 @@ class BipMatchEngine:
                 if not voucher_no_str or voucher_no_str == "nan":
                     continue
                 try:
-                    voucher_int = int(float(voucher_no_str))
+                    voucher_f = float(voucher_no_str)
+                    if not voucher_f.is_integer():
+                        # "17.5" 之类非整数凭证号不允许静默截断为 17（会错配凭证）
+                        log_error("解析台账凭证号", f"非整数凭证号: {voucher_no_str}")
+                        continue
+                    voucher_int = int(voucher_f)
                 except (ValueError, TypeError):
                     continue
 
@@ -850,10 +858,13 @@ class BipMatchEngine:
         print(f"\n🔍 开始匹配 (test_one={test_one}, book_filter={book_filter})...\n")
         result = self.match_all(records, sheets, test_one=test_one, book_filter=book_filter)
 
-        # 保存
+        # 保存（原子写入：先写临时文件再替换，防中途崩溃留下半截 JSON
+        # 导致下游 build_bip_index 等读取崩溃）
         self.output_dir.mkdir(exist_ok=True)
-        with open(self.new_match_file, "w", encoding="utf-8") as f:
+        tmp_match = self.new_match_file.with_name(self.new_match_file.name + ".tmp")
+        with open(tmp_match, "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=2)
+        os.replace(str(tmp_match), str(self.new_match_file))
         print(f"\n💾 已保存: {self.new_match_file}")
 
         # 汇总

@@ -33,53 +33,34 @@ from openpyxl.utils import get_column_letter
 from utils.ledger_utils import to_float, load_ledger_records, safe_filename
 from utils.pdf_utils import merge_pdfs as merge_files_to_pdf, extract_text_from_page, open_pdf
 from utils.report_utils import ColorScheme
+from utils.page_classify import (
+    is_payment_page as _is_payment_page_impl,
+    is_approval_page as _is_approval_page_impl,
+    is_mixed_page as _is_mixed_page_impl,
+    is_pure_payment_page as _is_pure_payment_page_impl,
+    classify_file as _classify_file_impl,
+    PAYMENT_TITLE_KEYWORDS,
+    APPROVAL_PAGE_KEYWORDS,
+    INVOICE_KEYWORDS,
+    APPROVAL_KEYWORDS,
+    PAYMENT_KEYWORDS,
+    ATTACHMENT_KEYWORDS,
+    CATEGORY_ORDER,
+)
 from logger import log_console, log_error
 
 import config
 
-# ── 文件分类关键词（纯数据常量，无配置依赖，保留模块级） ──
-INVOICE_KEYWORDS = [
-    "发票", "增值税", "完税", "税收", "票据", "invoice",
-    "电子发票", "销项", "进项", "纳税", "开票", "查验", "报销凭证",
-    "税务", "税额", "冲红",
-]
-
-APPROVAL_KEYWORDS = [
-    "审批历史", "申请单审批",
-    "立项流程", "打印式合同", "合同审批",
-]
-
-PAYMENT_KEYWORDS = [
-    "报销单审批表",
-]
-
-# 合同/协议/招标/清单 等业务附件关键词（不应被 SKIP）
-ATTACHMENT_KEYWORDS = [
-    "合同", "协议", "订单", "清单", "结算单",
-    "签到表", "服务费", "刷卡", "明细",
-    "请求", "申请", "退款", "方案",
-    "凭证", "汇款", "收款", "截图",
-    "身份证", "银行卡", "信息",
-]
-
-# 图片扩展名
+# 图片扩展名（供 classify_file 等方法使用）
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff"}
 PDF_IMG_EXTS = {".pdf"} | IMAGE_EXTS
 
-# 6级排序（审批页紧随付款单，保证审批日志不与其他附件隔离）
-CATEGORY_ORDER = ["VOUCHER", "RECEIPT", "PAYMENT", "APPROVAL", "INVOICE", "ATTACHMENT"]
-
-# 付款单标题关键词（出现在页面首行时判定为付款单主体页）
-PAYMENT_TITLE_KEYWORDS = [
-    "付款单", "合同付款单", "合同分摊付款单",
-    "报销单", "业务招待报销单", "差旅报销单",
-    "费用报销单",
-]
-
-# 审批流程关键词（出现在页面时判定为审批流程页）
-APPROVAL_PAGE_KEYWORDS = [
-    "审批人", "审批结果", "审批时间", "审批完成",
-    "财务共享", "批准", "已通过", "初核",
+# 文件分类关键词常量（re-export，兼容 from merge_abc import INVOICE_KEYWORDS 等）
+# 显式别名引用，确保测试从 merge_abc 导入时可用
+_PAGE_CLASSIFY_CONSTANTS = [
+    INVOICE_KEYWORDS, APPROVAL_KEYWORDS, PAYMENT_KEYWORDS,
+    ATTACHMENT_KEYWORDS, CATEGORY_ORDER, PAYMENT_TITLE_KEYWORDS,
+    APPROVAL_PAGE_KEYWORDS,
 ]
 
 
@@ -148,51 +129,7 @@ class ABCMerger:
 
         返回: VOUCHER/RECEIPT/PAYMENT/INVOICE/ATTACHMENT/APPROVAL/OLD_MERGE/SKIP/VOUCHER_RECORDS
         """
-        name = filename
-        name_lower = name.lower()
-
-        # 旧合并文件跳过
-        if name.endswith("_合并.pdf"):
-            return "OLD_MERGE"
-
-        # 凭证（在records目录中放置的凭证文件）
-        if name.startswith("凭证_"):
-            return "VOUCHER_RECORDS"
-
-        # 银行回单
-        if "回单" in name and name.endswith(".pdf"):
-            return "RECEIPT"
-        if re.match(r"^201(15|34|35|40)CE", name) and name.endswith(".pdf"):
-            return "RECEIPT"
-
-        # 付款单（报销单审批表）——优先于审批流程判断
-        if any(kw in name for kw in PAYMENT_KEYWORDS):
-            return "PAYMENT"
-
-        # 审批流程（print_ 前缀 + 申请单审批表 + 立项流程等）
-        if name.startswith("print_"):
-            return "APPROVAL"
-        if any(kw in name for kw in APPROVAL_KEYWORDS):
-            return "APPROVAL"
-
-        # 发票
-        if any(kw in name_lower for kw in [k.lower() for k in INVOICE_KEYWORDS]):
-            return "INVOICE"
-
-        # 收据归入发票类
-        if "收据" in name:
-            return "INVOICE"
-
-        # 合同/协议/清单等业务附件（显式关键词兜底，避免被 SKIP）
-        if any(kw in name for kw in ATTACHMENT_KEYWORDS):
-            return "ATTACHMENT"
-
-        # 剩余为其他附件
-        ext = Path(name).suffix.lower()
-        if ext in PDF_IMG_EXTS:
-            return "ATTACHMENT"
-
-        return "SKIP"
+        return _classify_file_impl(filename, doc_no, PDF_IMG_EXTS)
 
     # ── 台账读取 ──
 
@@ -208,8 +145,13 @@ class ABCMerger:
             log_error("ABC合并", f"BIP匹配结果不存在: {self.bip_match_json}")
             return {}
 
-        with open(self.bip_match_json, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(self.bip_match_json, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            # 上游非原子写损坏时降级为空索引，不中断整个合并流程
+            log_error("ABC合并", f"BIP匹配JSON损坏，按空索引处理: {e}")
+            return {}
 
         index = {}
         for item in data.get("matched", []) + data.get("partial_match", []):
@@ -264,8 +206,12 @@ class ABCMerger:
             log_error("ABC合并", f"回单匹配结果不存在: {self.receipt_match_json}")
             return {}
 
-        with open(self.receipt_match_json, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(self.receipt_match_json, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            log_error("ABC合并", f"回单匹配JSON损坏，按空索引处理: {e}")
+            return {}
 
         index = {}
         for item in data:
@@ -369,8 +315,11 @@ class ABCMerger:
                 if payment_no and f.name.startswith(payment_no):
                     matched = True
                 elif output_pdf:
-                    base = output_pdf.replace(".pdf", "")
-                    if f.name.startswith(base):
+                    # output_pdf 可能是完整路径（断点续跑回填），
+                    # 必须先取文件名再去后缀，否则 startswith 永不命中、
+                    # 回单被静默漏收集
+                    base = Path(output_pdf).stem
+                    if base and f.name.startswith(base):
                         matched = True
                 if matched and f.name not in seen:
                     # 内容去重：同一付款号可能 matched/ 和 verified/ 各有一份相同文件
@@ -441,47 +390,22 @@ class ABCMerger:
     @staticmethod
     def _is_payment_page(text: str) -> bool:
         """判断页面是否为付款单主体页（首行含付款单/报销单标题）。"""
-        if not text:
-            return False
-        first_line = text.split("\n")[0].strip()
-        return any(kw in first_line for kw in PAYMENT_TITLE_KEYWORDS)
+        return _is_payment_page_impl(text)
 
     @staticmethod
     def _is_approval_page(text: str) -> bool:
         """判断页面是否为审批流程页。"""
-        if not text:
-            return False
-        if any(kw in text for kw in APPROVAL_PAGE_KEYWORDS):
-            return True
-        if "提交" in text and "审批" in text:
-            return True
-        return False
+        return _is_approval_page_impl(text)
 
     @staticmethod
     def _is_mixed_page(text: str) -> bool:
         """判断页面是否同时包含付款单主体和审批信息（混合页）。"""
-        if not text:
-            return False
-        has_payment = any(kw in text for kw in PAYMENT_TITLE_KEYWORDS)
-        has_approval = any(kw in text for kw in APPROVAL_PAGE_KEYWORDS)
-        if "提交" in text and "审批" in text:
-            has_approval = True
-        return has_payment and has_approval
+        return _is_mixed_page_impl(text)
 
     @staticmethod
     def _is_pure_payment_page(text: str) -> bool:
         """判断页面是否为纯付款单主体页（含付款单标题，但不含审批相关信息）。"""
-        if not text:
-            return False
-        first_line = text.split("\n")[0].strip()
-        has_payment_title = any(kw in first_line for kw in PAYMENT_TITLE_KEYWORDS)
-        if not has_payment_title:
-            return False
-        # 必须不含审批关键词
-        has_approval = any(kw in text for kw in APPROVAL_PAGE_KEYWORDS)
-        if "提交" in text and "审批" in text:
-            has_approval = True
-        return not has_approval
+        return _is_pure_payment_page_impl(text)
 
     @staticmethod
     def split_print_pdf(print_pdf: Path) -> tuple[Path | None, Path | None]:
@@ -649,22 +573,30 @@ class ABCMerger:
                 result["ATTACHMENT"].append(filtered_pdf)
 
         # 🔧 v5去重: 立项流程打印式合同与报销单审批表首页相同，去除重复
+        # 注意: 空文本首页（图片/扫描件）指纹为空串，不参与去重，避免不同附件被误判重复
         if has_v5 and result["PAYMENT"] and result["APPROVAL"] and result["APPROVAL"]:
             pay_hashes = set()
             for pf in result["PAYMENT"]:
                 try:
                     d = open_pdf(pf)
-                    pay_hashes.add(hashlib.sha256((extract_text_from_page(d, 0))[:500].encode()).hexdigest())
-                    d.close()
+                    try:
+                        text = extract_text_from_page(d, 0)[:500]
+                        if text.strip():
+                            pay_hashes.add(hashlib.sha256(text.encode()).hexdigest())
+                    finally:
+                        d.close()
                 except Exception as e: log_error("计算PAYMENT哈希", e)
             deduped = []
             for af in result["APPROVAL"]:
                 keep = True
                 try:
                     d = open_pdf(af)
-                    ah = hashlib.sha256((extract_text_from_page(d, 0))[:500].encode()).hexdigest()
-                    d.close()
-                    if ah in pay_hashes:
+                    try:
+                        text = extract_text_from_page(d, 0)[:500]
+                        ah = hashlib.sha256(text.encode()).hexdigest() if text.strip() else ""
+                    finally:
+                        d.close()
+                    if ah and ah in pay_hashes:
                         keep = False  # 首页与PAYMENT相同→重复
                 except Exception as e: log_error("计算APPROVAL哈希", e)
                 if keep:
@@ -674,13 +606,18 @@ class ABCMerger:
         # 🔧 records去重(无v5场景): PAYMENT拆自print_, APPROVAL也是print_ → 去跨类目重复
         # print_文件: P1拆分出 payment_pdf, P2+拆分出 approval_pdf
         # 但 approval_pdf 可能和 result["APPROVAL"] 里的其他文件重复
+        # 注意: 空文本首页（图片/扫描件）指纹为空串，不参与去重，避免不同附件被误判重复
         if result["PAYMENT"] and result["APPROVAL"]:
             pay_hashes = set()
             for pf in result["PAYMENT"]:
                 try:
                     d = open_pdf(pf)
-                    pay_hashes.add(hashlib.sha256((extract_text_from_page(d, 0))[:500].encode()).hexdigest())
-                    d.close()
+                    try:
+                        text = extract_text_from_page(d, 0)[:500]
+                        if text.strip():
+                            pay_hashes.add(hashlib.sha256(text.encode()).hexdigest())
+                    finally:
+                        d.close()
                 except Exception as e: log_error("计算PAYMENT哈希(records)", e)
             # 第二轮: 检查APPROVAL内部重复 + 移除与PAYMENT相同的
             deduped2 = []
@@ -688,14 +625,18 @@ class ABCMerger:
             for af in result["APPROVAL"]:
                 try:
                     d = open_pdf(af)
-                    ah = hashlib.sha256((extract_text_from_page(d, 0))[:500].encode()).hexdigest()
-                    d.close()
+                    try:
+                        text = extract_text_from_page(d, 0)[:500]
+                        ah = hashlib.sha256(text.encode()).hexdigest() if text.strip() else ""
+                    finally:
+                        d.close()
                 except Exception as e:
                     log_error("计算APPROVAL哈希失败(records)", e)
                     ah = ""
-                if ah in pay_hashes or ah in seen_app_hashes:
+                if ah and (ah in pay_hashes or ah in seen_app_hashes):
                     continue
-                seen_app_hashes.add(ah)
+                if ah:
+                    seen_app_hashes.add(ah)
                 deduped2.append(af)
             result["APPROVAL"] = deduped2
 
@@ -716,14 +657,18 @@ class ABCMerger:
                     groups[prefix].append((f.stat().st_size, f))
                 result[_cat] = [max(items, key=lambda x: x[0])[1] for items in groups.values()]
             else:
-                # 按首页文本指纹分组
+                # 按首页文本指纹分组（空文本首页→空指纹，走下方 not h 分支全保留，
+                # 避免图片/扫描附件因 md5("") 碰撞被误判重复只留一个）
                 fingerprints = []
                 for f in files:
                     try:
                         d = open_pdf(f)
-                        text = (extract_text_from_page(d, 0))[:400]
-                        d.close()
-                        fps = (hashlib.md5(text.encode()).hexdigest(), f.stat().st_size, f)
+                        try:
+                            text = (extract_text_from_page(d, 0))[:400]
+                        finally:
+                            d.close()
+                        h = hashlib.md5(text.encode()).hexdigest() if text.strip() else ""
+                        fps = (h, f.stat().st_size, f)
                     except Exception as e:
                         log_error("计算文件指纹失败", e)
                         fps = ("", 0, f)
@@ -804,8 +749,10 @@ class ABCMerger:
             for pf in result["PAYMENT"]:
                 try:
                     d = open_pdf(pf)
-                    text = (extract_text_from_page(d, 0))[:800]
-                    d.close()
+                    try:
+                        text = (extract_text_from_page(d, 0))[:800]
+                    finally:
+                        d.close()
                     if text.strip():
                         pay_hashes.add(hashlib.sha256(text.encode()).hexdigest())
                 except Exception as e: log_error("计算PAYMENT哈希(最终去重)", e)
@@ -814,8 +761,10 @@ class ABCMerger:
                 keep = True
                 try:
                     d = open_pdf(af)
-                    text = (extract_text_from_page(d, 0))[:800]
-                    d.close()
+                    try:
+                        text = (extract_text_from_page(d, 0))[:800]
+                    finally:
+                        d.close()
                     if text.strip() and hashlib.sha256(text.encode()).hexdigest() in pay_hashes:
                         # 只去重首页内容完全相同的(单页print_的payment+approval是同一文件→保留)
                             keep = False
@@ -832,23 +781,35 @@ class ABCMerger:
                     break
 
         # ── 🎯 INVOICE去重: 逐页SHA256，跨文件相同页面只留一份 ──
+        # 注意: 空文本页（图片/扫描件）不参与判重；含图片页或全无文本页的发票
+        # 无法判定重复，保守保留（宁重复不丢失，v3.6.2）
         if result.get("INVOICE") and len(result["INVOICE"]) > 1:
             seen_pages = set()
             deduped = []
             for f in result["INVOICE"]:
                 keep_file = False
+                has_text = False
+                has_image_page = False
                 try:
                     d = open_pdf(f)
-                    for pi in range(d.page_count):
-                        pt = (extract_text_from_page(d, pi)).strip()
-                        ph = hashlib.sha256(pt.encode()).hexdigest() if pt else None
-                        if ph and ph not in seen_pages:
-                            seen_pages.add(ph)
-                            keep_file = True  # 至少有一页是新的
-                    d.close()
+                    try:
+                        for pi in range(d.page_count):
+                            pt = (extract_text_from_page(d, pi)).strip()
+                            if not pt:
+                                has_image_page = True  # 图片/扫描页无法判重
+                                continue
+                            has_text = True
+                            ph = hashlib.sha256(pt.encode()).hexdigest()
+                            if ph not in seen_pages:
+                                seen_pages.add(ph)
+                                keep_file = True  # 至少有一页是新的
+                    finally:
+                        d.close()
                 except Exception as e:
                     log_error("读取发票页面失败", e)
                     keep_file = True  # 损坏的文件保留
+                if not has_text or has_image_page:
+                    keep_file = True  # 纯扫描发票/含图片页：无法确认重复，保留
                 if keep_file:
                     deduped.append(f)
             result["INVOICE"] = deduped

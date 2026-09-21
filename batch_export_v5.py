@@ -28,8 +28,8 @@ from navigator import Navigator
 from filter import DataFilter
 from config import DATE_START, DATE_END, OUTPUT_DIR, FSSC_BASE_URL
 import config
-from logger import log_operation, log_error, log_console
-from selectors import SELECTORS
+from logger import log_operation, log_error, log_console, log_debug
+from ui_selectors import SELECTORS
 from utils.pdf_utils import merge_pdfs as _merge_pdfs_util
 from utils.ledger_utils import to_float, safe_filename as _safe_filename
 
@@ -193,6 +193,8 @@ class BatchExporterV5:
                             continue
                         text = await f.content()
                         if document_no in text:
+                            log_debug("详情iframe命中",
+                                      f"doc={document_no}, url={f.url[:120]}")
                             return {"detail_frame": f, "detail_url": f.url,
                                     "doc_type": doc_type, "doc_id": doc_id}
                     except Exception as e:
@@ -331,6 +333,7 @@ class BatchExporterV5:
                         att_name = text if text and text != "查看" else f"附件_{i+1}"
 
                     attachments.append({"url": abs_url, "name": att_name})
+                    log_debug("附件链接", f"[{i + 1}/{count}] {att_name} <- {abs_url[:120]}")
                 except Exception as e:
                     log_error("附件链接提取", e)
                     continue
@@ -402,12 +405,20 @@ class BatchExporterV5:
                 filepath = f"{base}_{counter}{ext2}"
                 counter += 1
             try:
-                resp = session.get(url, timeout=30)
+                resp = session.get(url, timeout=config.DOWNLOAD_TIMEOUT_MS // 1000)
                 if resp.status_code == 200:
+                    content = resp.content
+                    # 内容校验：声明为 PDF 的附件必须真的是 PDF——
+                    # 鉴权失效时服务器会返回登录页 HTML，直接存成 .pdf
+                    # 会产出"能下载但打不开"的假附件
+                    if ext.lower() == ".pdf" and not content.startswith(b"%PDF"):
+                        log_error("下载附件",
+                                  f"{name} - 内容非PDF(疑似登录页/错误页)，已丢弃")
+                        continue
                     with open(filepath, 'wb') as f:
-                        f.write(resp.content)
+                        f.write(content)
                     downloaded.append(filepath)
-                    log_operation("下载附件", f"OK [{att_type}] {name} ({len(resp.content)} bytes)")
+                    log_operation("下载附件", f"OK [{att_type}] {name} ({len(content)} bytes)")
                 else:
                     log_error("下载附件", f"{name} - HTTP {resp.status_code}")
             except Exception as e:
@@ -577,17 +588,24 @@ async def run_batch(records, source_name, bm, df, page):
     pending = []
     for r in records:
         doc_no = r.get("document_no", "")
-        applicant = r.get("applicant", "")
-        title = r.get("reimbursement_remark", "") or r.get("business_source", "")
-        keywords = extract_keywords_from_title(title, applicant)
-        dir_name = f"{doc_no}_{keywords}"
         category = get_category_dir(r.get("business_source", ""))
-        record_dir = os.path.join(str(SAVE_ROOT), category, dir_name)
+        category_dir = os.path.join(str(SAVE_ROOT), category)
+        # 按目录前缀 {doc_no}_ 定位记录目录（不重建完整目录名——
+        # 实际保存的目录名含详情页权威标题关键字，与列表标题可能不同，
+        # 重建会永不命中导致续跑形同虚设）
         already = False
-        if os.path.isdir(record_dir):
-            for f in os.listdir(record_dir):
-                if f.endswith(".pdf") and doc_no in f and keywords in f:
-                    already = True
+        if os.path.isdir(category_dir):
+            for sub in os.listdir(category_dir):
+                if not sub.startswith(f"{doc_no}_"):
+                    continue
+                sub_dir = os.path.join(category_dir, sub)
+                if not os.path.isdir(sub_dir):
+                    continue
+                for f in os.listdir(sub_dir):
+                    if f.endswith(".pdf") and doc_no in f:
+                        already = True
+                        break
+                if already:
                     break
         if not already:
             pending.append(r)

@@ -35,7 +35,10 @@ from dataclasses import dataclass
 import fitz  # PyMuPDF
 
 from utils.text_utils import normalize_company_name
-from utils.ledger_utils import to_float
+from utils.bank_parsers import (
+    parse_boc_fields as _parse_boc_fields_impl,
+    parse_ccb_fields as _parse_ccb_fields_impl,
+)
 from logger import log_console
 
 _LOG_OP = "回单切分"
@@ -92,6 +95,17 @@ PAYER_RE = re.compile(
 PAYEE_RE = re.compile(
     r'收款人名称[：:]\s*([^\n\r]+?)(?=\s+付款人账号|收款人账号|$)',
     re.DOTALL
+)
+
+# 建行名称单元格内的终止行：名称之后出现这些行即停止拼接
+_CCB_LABEL_LINE_RE = re.compile(
+    r'^(付\s*款\s*人|收\s*款\s*人|账\s*号|开\s*户\s*行|金\s*额|凭\s*证|结\s*算'
+    r'|用\s*途|打\s*印|No|流\s*水\s*号|币\s*别|交\s*易\s*机\s*构|下\s*载\s*次\s*数)'
+)
+# 竖排标签整词（拼接后比对，兼容被拆成单字行的情况）
+_CCB_STOP_WORDS = (
+    "付款人", "收款人", "账号", "开户行", "金额", "凭证",
+    "结算", "用途", "打印", "流水号", "币别", "交易机构",
 )
 
 # 日期：支持 2026-06-25 和 2026年01月05日
@@ -262,6 +276,53 @@ class ReceiptCutter:
         return m.group(1).strip() if m else ""
 
     @staticmethod
+    def _ccb_names_by_column(region: List) -> tuple:
+        """按列解析建行回单 付款人/收款人 名称（左列=付款人，右列=收款人）。
+
+        建行「单位客户专用回单」是左右两列表格，付款人在左、收款人在右。
+        但切片文本由文本块按 (y, x) 排序拼接，两列的值会交错，
+        按出现顺序取名称会把付款人/收款人对调（实测 189,000 元回单：
+        回单付款人显示成收款方「碧鸡街道…」）；同一单元格内换行的长名称
+        （「…代管\n中心」）也只取到首行而截断。
+
+        这里改用块几何：取含「全 称」标签的块，拼接标签后、下一个标签行
+        之前的各行作为名称，再按块 x 坐标排序落位。
+
+        Args:
+            region: 该笔回单区域内的文本块列表。
+
+        Returns:
+            (payer, payee)；无法按列解析时返回 ("", "")，由调用方回退原逻辑。
+        """
+        cells: list = []
+        for b in region:
+            lines = [ln.strip() for ln in (b[4] or "").split("\n") if ln.strip()]
+            label_idx = None
+            for i, ln in enumerate(lines):
+                if re.fullmatch(r"(付\s*款\s*人\s*|收\s*款\s*人\s*)?全\s*称", ln):
+                    label_idx = i
+                    break
+            if label_idx is None:
+                continue
+            parts: list = []
+            for idx in range(label_idx + 1, len(lines)):
+                if _CCB_LABEL_LINE_RE.match(lines[idx]):
+                    break
+                # 竖排标签会被拆成单字行（"收"/"款"/"人"），
+                # 用后续几行拼回整词判断，避免把标签并进名称
+                tail = "".join(lines[idx:idx + 4])
+                if any(tail.startswith(w) for w in _CCB_STOP_WORDS):
+                    break
+                parts.append(lines[idx])
+            name = "".join(parts).strip()
+            if name and "账" not in name and "号" not in name:
+                cells.append((b[0], name))
+        cells.sort(key=lambda t: t[0])
+        payer = cells[0][1] if len(cells) > 0 else ""
+        payee = cells[1][1] if len(cells) > 1 else ""
+        return payer, payee
+
+    @staticmethod
     def _detect_bank(text: str) -> str:
         """检测银行类型。
 
@@ -290,373 +351,13 @@ class ReceiptCutter:
 
     @staticmethod
     def _parse_boc_fields(text: str) -> dict:
-        """解析中国银行回单字段（值在前、标签在后的特殊格式）
-
-        中行回单格式规律：
-          收款回单（示例收钱）:
-            收款人账号：<示例账号>
-            付款人账号：<对方账号>
-            <收款人值>           ← 收款人名称的值
-            <付款人值>           ← 付款人名称的值
-            收款人名称：          ← 收款人标签
-            付款人名称：          ← 付款人标签
-
-          付款回单（示例付钱）:
-            付款人账号：<示例账号>
-            收款人账号：<对方账号>
-            <付款人值>           ← 付款人名称的值
-            <收款人值>           ← 收款人名称的值
-            付款人名称：          ← 付款人标签
-            收款人名称：          ← 收款人标签
-        """
-        lines = [l.strip() for l in text.split('\n') if l.strip()]
-
-        result = {
-            'amount': 0.0, 'amount_raw': '',
-            'payer': '', 'payee': '',
-            'date': '', 'receipt_no': '', 'remark': '',
-            'payer_account': '', 'payee_account': '',
-        }
-
-        # 金额
-        m = re.search(r'金额[：:]\s*(?:CNY|USD|HKD)?\s*([\d,]+\.?\d{0,2})', text)
-        if m:
-            result['amount'] = to_float(m.group(1))
-            result['amount_raw'] = m.group(0)
-
-        # 日期
-        m = re.search(r'日期[：:]\s*(\d{4}年\d{2}月\d{2}日?)', text)
-        if m:
-            result['date'] = m.group(1)
-
-        # 回单编号
-        m = re.search(r'回单编号[：:]\s*([\d]+)', text)
-        if m:
-            result['receipt_no'] = m.group(1)
-
-        # 付款人账号 / 收款人账号
-        m = re.search(r'付款人账号[：:]\s*(\d{8,22})', text)
-        if m:
-            result['payer_account'] = m.group(1)
-        m = re.search(r'收款人账号[：:]\s*(\d{8,22})', text)
-        if m:
-            result['payee_account'] = m.group(1)
-
-        # ── 中行标签集合 ──
-        boc_labels = {
-            '客户号', '日期', '收款人账号', '付款人账号',
-            '收款人名称', '付款人名称', '收款人开户行', '付款人开户行',
-            '金额', '人民币', '报文种类', '业务类型', '收支申报号',
-            '业务标识号', '业务编号', '发起行行号', '接收行行号',
-            '发起行名称', '接收行名称', '入账账号', '入账户名',
-            '用途', '附言', '扣账账号', '扣账户名',
-            '交易机构', '交易渠道', '交易流水号', '经办',
-            '回单编号', '回单验证码', '打印时间', '打印次数',
-            '本机构吸收的本外币存款依照《存款保险条例》受到保护。',
-            '如您已通过银行网点取得相应纸质回单，请注意核对，勿重复记账！',
-            '普通汇款业务不保证实时到账。该回单只能作为汇出银行受理汇款的依据，不能作为该笔汇款已转入收款人账户的证明。',
-            '次',
-        }
-
-        def is_label(ln: str) -> bool:
-            return ln.endswith('：') or ln.endswith(':') or ln in boc_labels or ln.startswith('国内支付业务')
-
-        def is_account_or_label_line(ln: str) -> bool:
-            """检测行是否是账号行或标签行（应从名称收集中排除）"""
-            if not ln:
-                return True
-            # 显式的标签行
-            if ln in boc_labels:
-                return True
-            # 以常见标签关键词开头且包含：
-            label_starts = ['收款人账号', '付款人账号', '客户号', '日期',
-                          '收款人名称', '付款人名称', '收款人开户行', '付款人开户行',
-                          '发起行行号', '接收行行号', '发起行名称', '接收行名称',
-                          '入账账号', '入账户名', '扣账账号', '扣账户名',
-                          '业务标识号', '业务编号', '交易流水号', '交易机构',
-                          '交易渠道', '回单编号', '回单验证码', '打印时间',
-                          '报文种类', '业务类型', '收支申报号', '用途', '附言',
-                          '人民币', '金额']
-            for ls in label_starts:
-                if ln.startswith(ls) and '：' in ln:
-                    return True
-            return False
-
-        def is_bank_name(ln: str) -> bool:
-            bank_keywords = ['银行', '支行', '营业部', '分行', '储蓄所', '分理处']
-            return any(k in ln for k in bank_keywords)
-
-        def is_account_no(ln: str) -> bool:
-            return ln.replace(' ', '').isdigit() and len(ln) >= 4
-
-        def is_valid_name(ln: str) -> bool:
-            if not ln:
-                return False
-            if is_account_or_label_line(ln) or is_label(ln) or is_bank_name(ln) or is_account_no(ln):
-                return False
-            if len(ln) < 2:
-                return False
-            return True
-
-        # ── 付款人/收款人解析（值在标签前，连续两行配对）──
-        # 中行格式规律（两种回单统一）：
-        #   <名称值1>            ← 对应第一个名称标签
-        #   <名称值2>            ← 对应第二个名称标签
-        #   <名称标签1>          ← 值2在标签1的上一行
-        #   <名称标签2>          ← 值1在标签1的上两行
-        #
-        # 收款回单: 标签顺序=收款人名称, 付款人名称
-        #   值1=收款人(上两行), 值2=付款人(上一行)
-        # 付款回单: 标签顺序=付款人名称, 收款人名称
-        #   值1=付款人(上两行), 值2=收款人(上一行)
-
-        name_label_indices = []
-        for i, line in enumerate(lines):
-            if line in ('收款人名称：', '付款人名称：'):
-                name_label_indices.append(i)
-
-        if len(name_label_indices) >= 2:
-            first_label_idx = name_label_indices[0]
-
-            # ── 收集标签上方紧邻的有效名称行（限制最多取6行） ──
-            # 注意：短后缀行（如"司"、"公司"）可能中断收集，需要跳过
-            suffix_words = ['分公司', '支行', '营业部', '分理处', '储蓄所', '司', '公司', '部门']
-            name_lines: list[str] = []
-            for j in range(first_label_idx - 1, max(-1, first_label_idx - 7), -1):
-                if is_valid_name(lines[j]):
-                    name_lines.insert(0, lines[j])
-                elif (len(lines[j]) <= 4 and not is_account_no(lines[j])
-                      and not is_label(lines[j]) and not is_bank_name(lines[j])
-                      and any(lines[j] == w or lines[j].endswith(w) for w in suffix_words)):
-                    # 短后缀行：跳过但不中断（后续合并到前一行）
-                    name_lines.insert(0, lines[j])
-                elif is_account_or_label_line(lines[j]) or is_label(lines[j]) or is_bank_name(lines[j]):
-                    break  # 遇到明确的非名称行才停
-                # 其他行（如空行）跳过但不中断
-
-            # ── 智能合并短后缀行（如"分公司"、"司"）到前一行 ──
-            suffix_words = ['分公司', '支行', '营业部', '分理处', '储蓄所', '司', '公司', '部门']
-            merged: list[str] = []
-            for ln in name_lines:
-                if (len(ln) <= 6 and not is_account_no(ln)
-                        and any(ln == w or ln.endswith(w) for w in suffix_words)
-                        and merged):
-                    merged[-1] = merged[-1] + ln
-                else:
-                    merged.append(ln)
-
-            # ── 按位置分配两个名称 ──
-            # 通常前一半是第一个名称，后一半是第二个名称
-            n = len(merged)
-            if n >= 2:
-                mid = n // 2
-                first_value = ''.join(merged[:mid]) if n > 2 else merged[0]
-                second_value = ''.join(merged[mid:]) if n > 2 else merged[1]
-
-                first_label = lines[first_label_idx]
-                if first_label == '收款人名称：':
-                    result['payee'] = first_value
-                    result['payer'] = second_value
-                else:
-                    result['payer'] = first_value
-                    result['payee'] = second_value
-
-        elif len(name_label_indices) == 1:
-            idx = name_label_indices[0]
-            label = lines[idx]
-            # 收集标签上方的名称行
-            name_lines = []
-            for j in range(idx - 1, -1, -1):
-                if is_valid_name(lines[j]):
-                    name_lines.insert(0, lines[j])
-                else:
-                    break
-            if name_lines:
-                value = name_lines[-1]  # 取最靠近标签的那行
-                if label == '收款人名称：':
-                    result['payee'] = value
-                else:
-                    result['payer'] = value
-
-        # ── 备注/附言（值在标签前）──
-        # "仟领八九月份房租" → "附言："
-        # 但"用途："前也可能有值
-        for i, line in enumerate(lines):
-            if line == '附言：':
-                # 先向上找
-                for j in range(i - 1, -1, -1):
-                    if is_label(lines[j]):
-                        break
-                    if is_valid_name(lines[j]) and not is_account_no(lines[j]):
-                        result['remark'] = lines[j]
-                        break
-                # 如果上面没找到，向下找
-                if not result['remark']:
-                    for j in range(i + 1, len(lines)):
-                        if not is_label(lines[j]) and lines[j] and not is_account_no(lines[j]) and not is_bank_name(lines[j]):
-                            result['remark'] = lines[j]
-                            break
-                break
-
-        # 如果备注是"交易机构：xxx"这种格式，清理掉
-        if result['remark'] and '：' in result['remark']:
-            result['remark'] = ''
-
-        return result
+        """解析中国银行回单字段（委托给 utils.bank_parsers.parse_boc_fields）。"""
+        return _parse_boc_fields_impl(text)
 
     @staticmethod
     def _parse_ccb_fields(text: str) -> dict:
-        """解析建设银行回单字段。
-
-        建行回单格式特点：
-        - 每笔回单以 "No：xxxx" + "中国建设银行单位客户专用回单" 开头
-        - 付款人/收款人信息以块形式排列：全称、账号、开户行
-        - 金额格式：（小写）￥xx,xxx.xx
-        - 日期在流水号后面：年/月/日 分别占一行
-        - 用途在 "用 途" 标签后
-        - 特殊类型："电子缴税付款凭证" (税款回单)
-
-        付款/收款判断：
-        - 借方回单(付款人回单)：示例是付款人(账号=示例账号)，对方是收款人
-        - 贷方回单(收款人回单)：示例是收款人(账号=示例账号)，对方是付款人
-        - 电子缴税凭证：示例是付款人，收款人是国税局
-        """
-        result = {
-            'amount': 0.0, 'amount_raw': '',
-            'payer': '', 'payee': '',
-            'date': '', 'receipt_no': '', 'remark': '',
-            'payer_account': '', 'payee_account': '',
-        }
-
-        # ── 金额提取 ──
-        # 优先级: （小写）￥xxx > 合计金额 ￥xxx > 小写（合计）金额：￥xxx
-        m = re.search(r'（小写）\s*￥\s*([\d,]+\.?\d{0,2})', text)
-        if not m:
-            m = re.search(r'合计金额\s*\n.*?￥\s*([\d,]+\.?\d{0,2})', text)
-        if not m:
-            m = re.search(r'小写[（(]合计[）)]金额[：:]\s*￥\s*([\d,]+\.?\d{0,2})', text)
-        # 兜底: ￥xxx 靠近金额标签
-        if not m:
-            m = re.search(r'(?:金额|合计).*?￥\s*([\d,]+\.?\d{0,2})', text, re.DOTALL)
-        if m:
-            result['amount'] = to_float(m.group(1))
-            result['amount_raw'] = m.group(0)
-
-        # ── 日期提取：从流水号后面的 年/月/日 行 ──
-        # 格式: 流水号：xxx\n年\n月\n日\n2026\n04\n10
-        m = re.search(r'流水号[：:]\s*\S+\s*\n\s*年\s*\n\s*月\s*\n\s*日\s*\n\s*(\d{4})\s*\n\s*(\d{2})\s*\n\s*(\d{2})', text)
-        if not m:
-            # 备用：转账日期：\n年\n月\n日\n2026\n04\n10
-            m = re.search(r'转账日期[：:]\s*\n\s*年\s*\n\s*月\s*\n\s*日\s*\n\s*(\d{4})\s*\n\s*(\d{2})\s*\n\s*(\d{2})', text)
-        if m:
-            result['date'] = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
-
-        # ── 回单编号：No：xxxx ──
-        m = re.search(r'No[：:]\s*(\S+)', text)
-        if m:
-            result['receipt_no'] = m.group(1).strip()
-
-        # ── 备注/用途 ──
-        m = re.search(r'用\s*途\s*\n\s*(.+?)(?:\n|打印柜员)', text)
-        if m:
-            result['remark'] = m.group(1).strip()
-        # 税款凭证的税种
-        if not result['remark']:
-            m = re.search(r'税[（(]费[）)]种名称\s*\n(.+?)(?:\n|$)', text)
-            if m:
-                result['remark'] = f"税款: {m.group(1).strip()}"
-
-        # ── 示例账号识别 ──
-        # 从 match_engine 的配置加载银行账号，避免硬编码真实账号
-        try:
-            from match_engine import BANK_TO_ACCOUNT
-            yt_accounts = [v for v in (BANK_TO_ACCOUNT.get('CCB0354'), BANK_TO_ACCOUNT.get('CCB0956')) if v]
-        except ImportError:
-            yt_accounts = []
-        yt_account_found = None
-        for acc in yt_accounts:
-            if acc in text:
-                yt_account_found = acc
-                break
-
-        # ── 账号提取（从 "账 号" / "账\s*号" 行提取）──
-        # 建行格式：账 号\n<账号1>\n... 账 号\n<账号2>
-        # 第一个账号对应付款人区块，第二个对应收款人区块
-        account_matches = re.findall(r'账\s*号\s*\n\s*(\d{10,22})', text)
-        if len(account_matches) >= 2:
-            result['payer_account'] = account_matches[0]
-            result['payee_account'] = account_matches[1]
-        elif len(account_matches) == 1:
-            # 只找到一个账号，根据示例账号判断归属
-            if yt_account_found:
-                if account_matches[0] in yt_accounts:
-                    result['payer_account'] = account_matches[0]
-                else:
-                    result['payee_account'] = account_matches[0]
-            else:
-                result['payer_account'] = account_matches[0]
-        # 如果正则未匹配但找到了示例账号，补全付款人账号
-        if yt_account_found and not result['payer_account']:
-            result['payer_account'] = yt_account_found
-
-        # ── 全称提取（从 "全 称" 块中提取名称）──
-        # 建行格式：全 称\n<名称1>\n收/付 款 人\n全 称\n<名称2>
-        names = re.findall(r'全\s*称\s*\n\s*(.+?)(?:\n|\s*收|\s*付)', text)
-        names_clean = [n.strip() for n in names if n.strip() and '账' not in n and '号' not in n]
-
-        # ── 电子缴税付款凭证 特殊处理 ──
-        if '电子缴税付款凭证' in text:
-            result['payer'] = '示例商业管理有限公司'
-            result['payee'] = '国税局'
-            # 从 "征收机关名称" 提取更详细的收款人信息
-            m = re.search(r'征收机关名称[（(]委托方[）)][：:]\s*(.+?)(?:\n|$)', text)
-            if m:
-                result['remark'] = f"税款缴纳: {m.group(1).strip()}"
-            else:
-                result['remark'] = '税款缴纳'
-            # 从小写合计金额提取
-            m = re.search(r'小写[（(]合计[）)]金额[：:]\s*￥\s*([\d,]+\.?\d{0,2})', text)
-            if m:
-                result['amount'] = to_float(m.group(1))
-                result['amount_raw'] = m.group(0)
-            result['receipt_no'] = result.get('receipt_no', '') or '税款凭证'
-            return result
-
-        # ── 判断借方/贷方（付款/收款）──
-        # 注意：建行PDF中"借方回单"/"贷方回单"可能被竖排拆分为单字换行
-        # （如"贷\n方\n回\n单"），因此用允许空白字符的正则匹配。
-        is_debit = bool(re.search(r'借\s*方\s*回\s*单', text)) or bool(re.search(r'付\s*款\s*人\s*回\s*单', text))
-        is_credit = bool(re.search(r'贷\s*方\s*回\s*单', text)) or bool(re.search(r'收\s*款\s*人\s*回\s*单', text))
-
-        if yt_account_found:
-            # 找出示例账号所在位置：在"全称"块之前还是之后
-
-            if len(names_clean) >= 2:
-                # 第1个全称通常对应第1组账号（在"付款人"区块），第2个全称对应"收款人"区块
-                # 借方回单：示例是付款人 → 第1个名称是示例，第2个是对方
-                # 贷方回单：示例是收款人 → 第2个名称是示例，第1个是对方
-                if is_debit:
-                    result['payer'] = names_clean[0] if len(names_clean) > 0 else ''
-                    result['payee'] = names_clean[1] if len(names_clean) > 1 else ''
-                elif is_credit:
-                    result['payer'] = names_clean[0] if len(names_clean) > 0 else ''
-                    result['payee'] = names_clean[1] if len(names_clean) > 1 else ''
-                else:
-                    # 无法判断方向，按常见模式：第1个是付款人
-                    result['payer'] = names_clean[0] if len(names_clean) > 0 else ''
-                    result['payee'] = names_clean[1] if len(names_clean) > 1 else ''
-            elif len(names_clean) == 1:
-                result['payer'] = names_clean[0]
-                result['payee'] = '示例商业管理有限公司'
-        else:
-            # 无示例账号，简单分配
-            if len(names_clean) >= 2:
-                result['payer'] = names_clean[0]
-                result['payee'] = names_clean[1]
-            elif len(names_clean) == 1:
-                result['payer'] = names_clean[0]
-
-        return result
+        """解析建设银行回单字段（委托给 utils.bank_parsers.parse_ccb_fields）。"""
+        return _parse_ccb_fields_impl(text)
 
     def _find_splits(self, blocks: List) -> List[float]:
         """
@@ -676,6 +377,30 @@ class ReceiptCutter:
                     break
         return splits
 
+    @staticmethod
+    def _blocks_in_region(blocks: List, y0: float, y1: float) -> List:
+        """收集中心点落在 [y0, y1] 区间内的文本块。
+
+        用块中心点而非"块完全包含"判定：页面底部最后一张回单的长文本块
+        （如平安「温馨提示」多行说明）常跨越区间边界，完全包含判定会把
+        该张的金额/回单号块整块排除，导致该笔回单解析失败被过滤（实测
+        丢失 90,436.41 回单）。
+
+        Args:
+            blocks: fitz 文本块列表 [(x0, y0, x1, y1, text, ...), ...]。
+            y0: 区间上界 Y。
+            y1: 区间下界 Y。
+
+        Returns:
+            中心点在区间内的文本块列表。
+        """
+        region = []
+        for b in blocks:
+            center = (b[1] + b[3]) / 2
+            if y0 - 5 <= center <= y1 + 5:
+                region.append(b)
+        return region
+
     def _slice_page(self, page_idx: int, blocks: List) -> List[ReceiptSlice]:
         """将单页切分为多笔回单"""
         slices = []
@@ -686,8 +411,8 @@ class ReceiptCutter:
             y0 = splits[i]
             y1 = splits[i + 1] if (i + 1) < len(splits) else page_h
 
-            # 收集该区域的文本块
-            region = [b for b in blocks if b[1] >= y0 - 5 and b[3] <= y1 + 5]
+            # 收集该区域的文本块（按块中心点归属，容忍跨界长块）
+            region = self._blocks_in_region(blocks, y0, y1)
             if not region:
                 continue
 
@@ -697,8 +422,20 @@ class ReceiptCutter:
             # 判断银行类型
             bank = self._detect_bank(text)
 
+            # 专用解析器仅在**版式确定**（标题命中）时使用。
+            # _detect_bank 的银行名称兜底（收款人开户行干扰）会误判版式——
+            # 如平安回单收款人为建行开户 → 误判 ccb → 建行解析器解析平安
+            # 版式全空 → 该笔回单被过滤丢失（实测丢 90,436.41）。兜底检测
+            # 的 bank_type 仍保留（供报告显示），解析走通用分支。
+            specialized_layout = (
+                '中国建设银行单位客户专用回单' in text
+                or '电子缴税付款凭证' in text
+                or ('国内支付业务' in text and '回单' in text)
+            )
+            use_specialized = bank in ('boc', 'ccb') and specialized_layout
+
             # 提取字段 - 中国银行用专用解析器
-            if bank == 'boc':
+            if bank == 'boc' and use_specialized:
                 boc_data = self._parse_boc_fields(text)
                 amount = boc_data['amount']
                 amount_raw = boc_data['amount_raw']
@@ -710,12 +447,16 @@ class ReceiptCutter:
                 payer_account = boc_data['payer_account']
                 payee_account = boc_data['payee_account']
             # 建行用专用解析器
-            elif bank == 'ccb':
+            elif bank == 'ccb' and use_specialized:
                 ccb_data = self._parse_ccb_fields(text)
                 amount = ccb_data['amount']
                 amount_raw = ccb_data['amount_raw']
                 payer = ccb_data['payer']
                 payee = ccb_data['payee']
+                # 两列表格（左付款人/右收款人）：按列几何纠偏名称与跨行截断
+                col_payer, col_payee = self._ccb_names_by_column(region)
+                if col_payer and col_payee:
+                    payer, payee = col_payer, col_payee
                 date = ccb_data['date']
                 receipt_no = ccb_data['receipt_no']
                 remark = ccb_data['remark']
@@ -785,19 +526,83 @@ class ReceiptCutter:
 
     # ── 裁剪保存 ──
 
+    @staticmethod
+    def _snap_clip_bounds(page, y_top: float, y_bottom: float,
+                          margin: float = 5.0) -> tuple:
+        """把裁切矩形吸附到本回单内容的真实边界，避免切进相邻回单。
+
+        直接按 [y_top-margin, y_bottom+margin] 裁切会把**下一张回单的抬头**
+        （红色标尺线、标题行）切进来——实测平安回单两张之间只隔 48pt 空白，
+        而下一张标题行横跨边界，切片底部出现半行标题和半条标尺线，
+        即「残留不完整的格式和图案」。
+
+        做法：取中心点落在 [y_top, y_bottom] 内的**文本行**与**整体在区间内
+        的图元**（印章/边框不切断），上下各留 margin；再用相邻回单的文字行
+        做护栏——上界不越过上一张最后一行的底部，下界不越过下一张第一行的
+        顶部，保证切片只含本回单内容。
+
+        Args:
+            page: PyMuPDF 页面对象。
+            y_top: 切片区域上界（本回单标题的 y0）。
+            y_bottom: 切片区域下界（下一张标题的 y0 或页底）。
+            margin: 内容外边距（pt）。
+
+        Returns:
+            (top, bottom) 已夹紧到页面范围内的裁切边界。
+        """
+        lines: list[tuple] = []
+        try:
+            d = page.get_text("dict")
+        except Exception:
+            d = {"blocks": []}
+        for blk in d.get("blocks", []):
+            if blk.get("type") != 0:
+                continue
+            for ln in blk.get("lines", []):
+                bbox = ln.get("bbox")
+                if not bbox:
+                    continue
+                lines.append((bbox[1], bbox[3]))
+
+        inside = [(y0, y1) for y0, y1 in lines
+                  if y_top - 1 <= (y0 + y1) / 2 <= y_bottom + 1]
+        # 图元（边框/印章/标尺线）整体落在区间内的一并算作本回单内容，
+        # 否则裁切会把只露一半的印章切残
+        try:
+            for dr in page.get_drawings():
+                r = dr["rect"]
+                if r.y1 > r.y0 and r.y0 >= y_top - 1 and r.y1 <= y_bottom + 1:
+                    inside.append((r.y0, r.y1))
+        except Exception:
+            pass
+
+        page_h = page.rect.height
+        if not inside:
+            return max(0.0, y_top - margin), min(page_h, y_bottom + margin)
+
+        top = min(y0 for y0, _ in inside) - margin
+        bottom = max(y1 for _, y1 in inside) + margin
+
+        # 护栏：不越入相邻回单的文字行
+        above = [y1 for y0, y1 in lines if (y0 + y1) / 2 < y_top - 1]
+        below = [y0 for y0, y1 in lines if (y0 + y1) / 2 > y_bottom + 1]
+        if above:
+            top = max(top, max(above) + 1)
+        if below:
+            bottom = min(bottom, min(below) - 1)
+
+        return max(0.0, top), min(page_h, bottom)
+
     def cut_and_save(self, slice_obj: ReceiptSlice, output_path: str, margin: float = 5.0) -> str:
         """将单笔回单裁剪保存为独立PDF"""
         self._open()
         page = self.doc[slice_obj.page_idx]
         rect = page.rect
 
-        # 裁剪区域（左右全宽，上下用y坐标±边距）
-        clip = fitz.Rect(
-            0,
-            max(0, slice_obj.y_top - margin),
-            rect.width,
-            min(rect.height, slice_obj.y_bottom + margin)
-        )
+        # 裁剪区域：吸附到本回单内容边界（不切进相邻回单的抬头/标尺线）
+        top, bottom = self._snap_clip_bounds(
+            page, slice_obj.y_top, slice_obj.y_bottom, margin)
+        clip = fitz.Rect(0, top, rect.width, bottom)
 
         # 创建新PDF
         new_doc = fitz.open()
@@ -813,18 +618,19 @@ class ReceiptCutter:
 
         # 确保目录存在
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-        new_doc.save(output_path)
-        new_doc.close()
+        try:
+            new_doc.save(output_path)
+        finally:
+            new_doc.close()  # save 失败也必须释放句柄
         return output_path
 
     def preview(self, slice_obj: ReceiptSlice, png_path: str, zoom: float = 2.0) -> str:
         """生成预览PNG"""
         self._open()
         page = self.doc[slice_obj.page_idx]
-        clip = fitz.Rect(
-            0, max(0, slice_obj.y_top - 5),
-            page.rect.width, min(page.rect.height, slice_obj.y_bottom + 5)
-        )
+        top, bottom = self._snap_clip_bounds(
+            page, slice_obj.y_top, slice_obj.y_bottom, 5.0)
+        clip = fitz.Rect(0, top, page.rect.width, bottom)
         mat = fitz.Matrix(zoom, zoom)
         pix = page.get_pixmap(matrix=mat, clip=clip)
         pix.save(png_path)
