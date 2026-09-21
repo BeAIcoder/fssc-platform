@@ -140,7 +140,44 @@ def safe_filename(name: str, max_len: int = 30) -> str:
         安全的文件名
     """
     name = re.sub(r'[\\/:*?"<>|]', '_', name).strip()
+    # 防路径穿越：剥离目录成分，拒绝 .. / . / 空名
+    name = name.replace("..", "_")
+    name = name.rstrip(". ")
+    if not name:
+        name = "_"
     return name[:max_len] if len(name) > max_len else name
+
+
+def safe_path_component(name: str, max_len: int = 100) -> str:
+    """清理用作路径单段（目录名）的字符串，防路径穿越。
+
+    与 safe_filename 的区别：用于目录段，长度上限更宽，
+    且强制保证结果不含路径分隔符与上级引用。
+    """
+    return safe_filename(name, max_len=max_len)
+
+
+def resolve_under(root, *parts):
+    """在 root 下拼接路径并验证结果仍在 root 内（防路径穿越）。
+
+    Args:
+        root: 根目录（Path 或 str）
+        parts: 路径段，逐段经 safe_path_component 清洗
+
+    Returns:
+        Path: 校验通过的绝对路径
+
+    Raises:
+        ValueError: 解析结果逃逸出 root
+    """
+    from pathlib import Path as _P
+
+    root_p = _P(root).resolve()
+    cleaned = [safe_path_component(str(p)) for p in parts]
+    target = root_p.joinpath(*cleaned).resolve()
+    if target != root_p and root_p not in target.parents:
+        raise ValueError(f"路径逃逸根目录: {parts!r} -> {target}")
+    return target
 
 
 def format_amount(amount: float, with_unit: bool = True) -> str:

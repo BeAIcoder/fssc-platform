@@ -6,7 +6,7 @@
 
 import pytest
 
-from selectors import SELECTORS
+from ui_selectors import SELECTORS
 
 
 # ---------------------------------------------------------------------------

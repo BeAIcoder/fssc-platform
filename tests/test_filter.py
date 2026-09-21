@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from filter import DataFilter
-from selectors import SELECTORS
+from ui_selectors import SELECTORS
 
 
 # ---------------------------------------------------------------------------

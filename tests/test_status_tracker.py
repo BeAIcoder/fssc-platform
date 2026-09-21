@@ -186,8 +186,9 @@ class TestOverallStatusCalculation:
             application_status="pending", merge_status="pending",
         )
         result = StatusTracker._calculate_overall_status(status)
-        # 根据代码：非全 completed，无 failed，无 in_progress => pending
-        assert result == "pending"
+        # 2026-09-18 起：部分完成+部分 pending → "partial"（部分完成），
+        # 使断点续跑能重试未完成组件，不再落入 pending 黑洞
+        assert result == "partial"
 
 
 # ---------------------------------------------------------------------------

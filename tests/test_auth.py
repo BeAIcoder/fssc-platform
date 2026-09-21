@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from auth import AuthManager
-from selectors import SELECTORS
+from ui_selectors import SELECTORS
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +241,86 @@ class TestAuthFillCaptcha:
 
         result = await auth._fill_captcha_if_present(mock_page)
         assert result is False
+
+    @pytest.mark.asyncio
+    async def test_fill_captcha_with_handler(self, mock_bm, mock_page):
+        """验证提供 captcha_handler 时使用手动输入而非 OCR。"""
+        from PIL import Image
+        import io
+
+        img = Image.new("RGB", (100, 40), color="white")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        image_bytes = buf.getvalue()
+
+        called = {"flag": False}
+
+        def fake_handler(b):  # 同步回调（与 GUI 一致，to_thread 调用）
+            called["flag"] = True
+            return "ABC1"
+
+        auth = AuthManager(mock_bm, captcha_handler=fake_handler)
+
+        # 模拟检测到验证码：输入框可见、图片有 src、request.get 返回图片
+        mock_page.locator().is_visible = AsyncMock(return_value=True)
+        mock_page.locator().get_attribute = AsyncMock(return_value="/captcha.jpg")
+        mock_page.request.get = AsyncMock(return_value=AsyncMock(ok=True, body=AsyncMock(return_value=image_bytes)))
+        mock_page.locator().input_value = AsyncMock(return_value="ABC1")
+        mock_page.evaluate = AsyncMock(return_value=None)
+
+        result = await auth._fill_captcha_if_present(mock_page)
+        assert result is True
+        assert called["flag"] is True  # handler 被调用（未走 OCR）
+
+    @pytest.mark.asyncio
+    async def test_fill_captcha_handler_none_result(self, mock_bm, mock_page):
+        """验证 handler 返回 None（放弃输入）时返回 False。"""
+        from PIL import Image
+        import io
+
+        img = Image.new("RGB", (100, 40), color="white")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+
+        def fake_handler(b):
+            return None
+
+        auth = AuthManager(mock_bm, captcha_handler=fake_handler)
+
+        mock_page.locator().is_visible = AsyncMock(return_value=True)
+        mock_page.locator().get_attribute = AsyncMock(return_value="/captcha.jpg")
+        mock_page.request.get = AsyncMock(return_value=AsyncMock(ok=True, body=AsyncMock(return_value=buf.getvalue())))
+
+        result = await auth._fill_captcha_if_present(mock_page)
+        assert result is False
+
+
+class TestAuthCaptchaHandlerDefault:
+    """验证不传 captcha_handler 时仍走 OCR（默认行为不变）。"""
+
+    @pytest.mark.asyncio
+    async def test_default_uses_ocr(self, auth, mock_page):
+        from PIL import Image
+        import io
+
+        img = Image.new("RGB", (100, 40), color="white")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+
+        # 不传 handler → 走 OCR 分支
+        assert auth._captcha_handler is None
+        # 检测验证码：输入框可见、图片有 src、request.get 返回图片
+        mock_page.locator().is_visible = AsyncMock(return_value=True)
+        mock_page.locator().get_attribute = AsyncMock(return_value="/captcha.jpg")
+        mock_page.request.get = AsyncMock(return_value=AsyncMock(ok=True, body=AsyncMock(return_value=buf.getvalue())))
+        mock_page.locator().input_value = AsyncMock(return_value="X")
+        mock_page.evaluate = AsyncMock(return_value=None)
+
+        # 用 patch 替换 _ocr_captcha 观察是否被调用
+        with patch.object(auth, "_ocr_captcha", new=AsyncMock(return_value="Q9Z")) as mock_ocr:
+            result = await auth._fill_captcha_if_present(mock_page)
+            mock_ocr.assert_called_once()
+            assert result is True
 
 
 class TestAuthPreprocessCaptcha:

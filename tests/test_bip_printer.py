@@ -117,7 +117,7 @@ def test_verify_pdf_content_mock_no_voucher(tmp_path):
     mock_page.get_text.return_value = "这是普通文本，没有凭证内容"
     mock_doc.__getitem__ = lambda self, i: mock_page
     mock_doc.close = lambda: None
-    with patch("fitz.open", return_value=mock_doc):
+    with patch("bip_printer.utils.open_pdf", return_value=mock_doc):
         result = verify_pdf_content(fake_pdf)
     assert result["has_voucher"] is False
     assert result["valid"] is False
@@ -138,7 +138,7 @@ def test_verify_pdf_content_mock_with_voucher(tmp_path):
     )
     mock_doc.__getitem__ = lambda self, i: mock_page
     mock_doc.close = lambda: None
-    with patch("fitz.open", return_value=mock_doc):
+    with patch("bip_printer.utils.open_pdf", return_value=mock_doc):
         result = verify_pdf_content(
             fake_pdf,
             expected_period="2026-01",

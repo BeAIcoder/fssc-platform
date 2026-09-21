@@ -61,7 +61,7 @@ for _mod in _mock_targets:
     else:
         sys.modules[_mod] = _saved[_mod]
 
-from selectors import SELECTORS  # noqa: E402
+from ui_selectors import SELECTORS  # noqa: E402
 
 
 # ---------------------------------------------------------------------------

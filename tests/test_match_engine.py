@@ -180,11 +180,22 @@ class TestScoreAccount:
         score = engine._score_account("6222000000000001", "6222000000000001")
         assert score == 10.0
 
-    def test_last_four_match(self):
-        """后4位匹配"""
+    def test_last_four_match_removed(self):
+        """后4位匹配已移除（2026-09-18：尾4位碰撞概率高，6分可助错误候选
+        过及格阈值造成误配）——等长不同串的尾4位相同不再给分"""
         engine = WeightedMatchEngine()
-        score = engine._score_account("6222000000000001", "xxxx0001")
-        assert score == 6.0, f"后4位匹配应为6分，实际{score}"
+        score = engine._score_account("6222000000000001", "6222000000000001")
+        assert score == 10.0  # 完全匹配不受影响
+        score2 = engine._score_account("6222000000000001", "6333000000000001")
+        assert score2 == 8.0  # 等长后6位匹配仍给分
+        score3 = engine._score_account("6222000000000012", "6333000000000013")
+        assert score3 == 0.0  # 尾号不同不得分
+
+    def test_last_six_requires_equal_length(self):
+        """后6位匹配仅限两侧等长（长度不同的截断场景不适用于评分）"""
+        engine = WeightedMatchEngine()
+        score = engine._score_account("6222000000000001", "000001")
+        assert score == 0.0
 
     def test_no_match(self):
         engine = WeightedMatchEngine()

@@ -105,48 +105,69 @@ def merge_pdfs(
     if docx_exts is None:
         docx_exts = {".docx", ".doc"}
 
+    out_doc = None
+    temp_pdfs: list[Path] = []  # 记录DOCX转换产生的临时PDF
     try:
         out_doc = fitz.open()
-        temp_pdfs: list[Path] = []  # 记录DOCX转换产生的临时PDF
 
         for f in files:
             try:
                 ext = f.suffix.lower()
                 if ext == ".pdf":
                     doc = fitz.open(str(f))
-                    out_doc.insert_pdf(doc)
-                    doc.close()
+                    try:
+                        out_doc.insert_pdf(doc)
+                    finally:
+                        doc.close()
                 elif ext in image_exts:
                     _insert_image_as_pdf(out_doc, f)
                 elif ext in docx_exts:
                     pdf_tmp = _convert_docx_to_pdf(f)
                     if pdf_tmp and pdf_tmp.exists():
                         doc = fitz.open(str(pdf_tmp))
-                        out_doc.insert_pdf(doc)
-                        doc.close()
+                        try:
+                            out_doc.insert_pdf(doc)
+                        finally:
+                            doc.close()
                         temp_pdfs.append(pdf_tmp)
-                    # 转换失败则跳过
+                    else:
+                        # 转换失败不再静默跳过：附件缺失必须可见
+                        _log_merge_skip(f, "DOCX转换失败")
                 else:
-                    # 跳过不支持的格式
-                    continue
-            except Exception:
-                # 单文件处理失败不影响整体
-                continue
+                    _log_merge_skip(f, "不支持的格式")
+            except Exception as e:
+                # 单文件处理失败不影响整体，但必须留痕（附件缺失无告警是
+                # 历史 P1 问题：合并仍返回成功，调用方无从知晓少了附件）
+                _log_merge_skip(f, f"处理异常: {e}")
 
         if out_doc.page_count == 0:
-            out_doc.close()
-            _cleanup_temp_pdfs(temp_pdfs)
             return False, 0
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         out_doc.save(str(output_path))
-        total_pages = out_doc.page_count
-        out_doc.close()
-        _cleanup_temp_pdfs(temp_pdfs)
-        return True, total_pages
+        return True, out_doc.page_count
 
-    except Exception:
+    except Exception as e:
+        _log_merge_skip(output_path, f"合并保存失败: {e}")
         return False, 0
+    finally:
+        # 资源保障：任何路径（含异常）都释放文档句柄并清理临时文件
+        if out_doc is not None:
+            try:
+                out_doc.close()
+            except Exception:
+                pass
+        _cleanup_temp_pdfs(temp_pdfs)
+
+
+def _log_merge_skip(f: Path, reason: str) -> None:
+    """记录合并过程中被跳过的文件（附件缺失告警）。"""
+    try:
+        from logger import log_error
+        log_error("PDF合并-文件跳过", f"{getattr(f, 'name', f)}: {reason}")
+    except Exception:
+        # logger 不可用时兜底打印，仍不静默
+        print(f"⚠️ PDF合并跳过 {getattr(f, 'name', f)}: {reason}")
 
 
 def _cleanup_temp_pdfs(temp_pdfs: list[Path]) -> None:
@@ -163,14 +184,62 @@ def _cleanup_temp_pdfs(temp_pdfs: list[Path]) -> None:
             pass
 
 
+def _get_image_dimensions(img_path: Path) -> tuple[int, int]:
+    """读取图片像素尺寸，失败返回 (0, 0)。
+
+    优先用 fitz.Pixmap（覆盖 jpg/png/bmp 等常用格式），失败回退 PIL，
+    兼容 tiff 等 fitz 不支持的格式；两者都失败时返回 (0, 0)，
+    调用方按竖版处理（保持旧行为）。
+
+    Args:
+        img_path: 图片文件路径
+
+    Returns:
+        (宽, 高) 像素尺寸
+    """
+    try:
+        pix = fitz.Pixmap(str(img_path))
+        try:
+            return pix.width, pix.height
+        finally:
+            pix = None
+    except Exception:
+        pass
+
+    try:
+        from PIL import Image
+
+        with Image.open(str(img_path)) as im:
+            return im.size
+    except Exception:
+        return 0, 0
+
+
 def _insert_image_as_pdf(out_doc: fitz.Document, img_path: Path) -> None:
-    """将图片转为PDF页面并插入到文档中。"""
+    """将图片转为PDF页面并插入到文档中。
+
+    横版图片（宽>高）使用横版A4页面（842x595）整页排版；
+    竖版图片保持竖版A4（595x842）。避免银行回单、横向表格截图等
+    横排内容被压进竖版页面后整体缩小、文字无法辨认。
+
+    Args:
+        out_doc: 目标PDF文档
+        img_path: 图片文件路径
+    """
     img_doc = fitz.open()
-    page = img_doc.new_page(width=595, height=842)  # A4尺寸
-    rect = fitz.Rect(30, 30, 565, 812)
-    page.insert_image(rect, filename=str(img_path))
-    out_doc.insert_pdf(img_doc)
-    img_doc.close()
+    try:
+        img_w, img_h = _get_image_dimensions(img_path)
+        if img_w > img_h:
+            page_w, page_h = 842, 595  # A4 横版
+        else:
+            page_w, page_h = 595, 842  # A4 竖版
+        margin = 30
+        page = img_doc.new_page(width=page_w, height=page_h)
+        rect = fitz.Rect(margin, margin, page_w - margin, page_h - margin)
+        page.insert_image(rect, filename=str(img_path), keep_proportion=True)
+        out_doc.insert_pdf(img_doc)
+    finally:
+        img_doc.close()
 
 
 def split_print_pdf(
@@ -216,29 +285,45 @@ def split_print_pdf(
 
     # P1 → PAYMENT
     payment_pdf = tmp_dir / f"{stem}_payment.pdf"
+    out = None
+    src = None
     try:
         out = fitz.open()
         src = fitz.open(str(print_pdf))
         out.insert_pdf(src, from_page=0, to_page=0)
         out.save(str(payment_pdf))
-        out.close()
-        src.close()
-    except Exception:
+    except Exception as e:
+        _log_merge_skip(print_pdf, f"拆分P1失败: {e}")
         payment_pdf = None
+    finally:
+        for d in (out, src):
+            if d is not None:
+                try:
+                    d.close()
+                except Exception:
+                    pass
 
     # P2+ → APPROVAL
     if pc > 1:
         approval_pdf = tmp_dir / f"{stem}_approval.pdf"
+        out = None
+        src = None
         try:
             out = fitz.open()
             src = fitz.open(str(print_pdf))
             for idx in range(1, pc):
                 out.insert_pdf(src, from_page=idx, to_page=idx)
             out.save(str(approval_pdf))
-            out.close()
-            src.close()
-        except Exception:
+        except Exception as e:
+            _log_merge_skip(print_pdf, f"拆分P2+失败: {e}")
             approval_pdf = None
+        finally:
+            for d in (out, src):
+                if d is not None:
+                    try:
+                        d.close()
+                    except Exception:
+                        pass
     else:
         # 单页: 原始文件整体也作为APPROVAL
         approval_pdf = print_pdf

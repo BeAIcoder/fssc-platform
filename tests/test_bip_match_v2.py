@@ -79,7 +79,14 @@ class TestAmountMatch:
         assert self.engine.amount_match(1000.0, 1000.0) is True
 
     def test_within_tolerance(self):
-        assert self.engine.amount_match(1000.0, 1000.5) is True
+        # 2026-09-18 收紧：默认容差与全局口径一致（0.01 元），
+        # 差 0.5 元的不同凭证不得判一致
+        assert self.engine.amount_match(1000.0, 1000.005) is True
+        assert self.engine.amount_match(1000.0, 1000.5) is False
+
+    def test_constructor_tolerance_override(self):
+        engine = BipMatchEngine(amount_tolerance=1.0)
+        assert engine.amount_match(1000.0, 1000.5) is True
 
     def test_zero_a_returns_false(self):
         assert self.engine.amount_match(0, 1000.0) is False

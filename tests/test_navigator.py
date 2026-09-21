@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from navigator import Navigator
-from selectors import SELECTORS
+from ui_selectors import SELECTORS
 
 
 # ---------------------------------------------------------------------------

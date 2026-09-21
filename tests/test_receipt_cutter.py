@@ -221,3 +221,164 @@ class TestBatchCutReceipts:
     def test_empty_list(self):
         result = batch_cut_receipts([], {"test": 100.0})
         assert result == {}
+
+
+class TestBlocksInRegion:
+    """区域文本块收集（中心点归属判定，修平安底部回单丢失）"""
+
+    def test_block_fully_inside(self):
+        blocks = [(0, 100, 500, 120, "金额块")]
+        assert ReceiptCutter._blocks_in_region(blocks, 90, 200) == blocks
+
+    def test_block_center_in_region(self):
+        """块跨界但中心在区间内 → 收集（长文本块跨边界场景）"""
+        blocks = [(0, 190, 500, 260, "长文本块")]  # 中心 225
+        assert ReceiptCutter._blocks_in_region(blocks, 200, 300) == blocks
+
+    def test_block_center_outside(self):
+        """中心在区间外 → 排除"""
+        blocks = [(0, 100, 500, 150, "上一张的块")]  # 中心 125
+        assert ReceiptCutter._blocks_in_region(blocks, 200, 300) == []
+
+    def test_center_tolerance(self):
+        """中心恰在边界 ±5 内 → 收集"""
+        blocks = [(0, 193, 500, 199, "边界块")]  # 中心 196，区间起点 200
+        assert ReceiptCutter._blocks_in_region(blocks, 200, 300) == blocks
+
+    def test_empty_blocks(self):
+        assert ReceiptCutter._blocks_in_region([], 0, 100) == []
+
+
+class TestCcbNamesByColumn:
+    """建行两列表格名称按列落位（左付款人/右收款人，修付款收款人对调与跨行截断）"""
+
+    def test_left_is_payer_right_is_payee(self):
+        """实测 189,000 元回单：y 序文本块把两列值交错，按列几何才落得对"""
+        region = [
+            (172.4, 5.0, 500, 20, "No：5244\n中国建设银行单位客户专用回单"),
+            (28.7, 48.4, 40, 70, "付\n款\n人"),
+            (51.7, 44.6, 300, 70, "全 称\n示例商业管理有限公司\n收\n款\n人"),
+            (307.4, 41.6, 560, 70, "全 称\n昆明市西山区人民政府碧鸡街道办事处社区财务代管\n中心"),
+            (51.7, 60.6, 560, 80, "账 号\n90000000000000000001\n账 号\n90000000000000000004"),
+        ]
+        payer, payee = ReceiptCutter._ccb_names_by_column(region)
+        assert payer == "示例商业管理有限公司"
+        # 跨行长名称拼接完整（原按行截断丢"中心"）
+        assert payee == "昆明市西山区人民政府碧鸡街道办事处社区财务代管中心"
+
+    def test_vertical_label_not_joined_into_name(self):
+        """名称单元格里夹着竖排「收/款/人」单字行 → 不并入名称"""
+        region = [
+            (51.7, 44.6, 300, 70, "全 称\n赵小懿\n收\n款\n人"),
+            (307.4, 41.6, 560, 70, "全 称\n示例商业管理有限公司"),
+        ]
+        payer, payee = ReceiptCutter._ccb_names_by_column(region)
+        assert payer == "赵小懿"
+        assert payee == "示例商业管理有限公司"
+
+    def test_returns_empty_when_no_label(self):
+        """无「全 称」标签 → 返回空，由调用方回退原解析结果"""
+        region = [(0, 0, 100, 20, "付款人名称：某公司")]
+        assert ReceiptCutter._ccb_names_by_column(region) == ("", "")
+
+
+class TestSnapClipBounds:
+    """裁切边界吸附：不把相邻回单的抬头/标尺线切进切片
+
+    实测 2026-09-21：平安回单两张之间只隔 48pt 空白，按 y_bottom+margin
+    直接裁会把下一张的红色标尺线与标题行切进来（切片底部出现半行标题）。
+    """
+
+    def _page_with_two_receipts(self, tmp_path):
+        """构造一页两笔回单：第一张内容到 y≈110，第二张标题从 y≈215 开始。"""
+        import fitz
+        pdf = tmp_path / "two_receipts.pdf"
+        doc = fitz.open()
+        page = doc.new_page()
+        page.insert_text((40, 30), "收付款业务回单")        # 第一张标题
+        page.insert_text((40, 55), "付款人名称: 甲公司")
+        page.insert_text((40, 80), "小写: 100.00")
+        page.insert_text((40, 105), "温馨提示：请勿重复记账。")
+        page.insert_text((40, 215), "收付款业务回单")       # 第二张标题
+        page.insert_text((40, 240), "付款人名称: 乙公司")
+        doc.save(str(pdf))
+        doc.close()
+        return pdf
+
+    def test_bottom_does_not_cross_next_receipt(self, tmp_path):
+        """下界不越过下一张标题行（否则残留半行标题+标尺线）"""
+        pdf = self._page_with_two_receipts(tmp_path)
+        cutter = ReceiptCutter(str(pdf))
+        cutter._open()
+        try:
+            page = cutter.doc[0]
+            top, bottom = cutter._snap_clip_bounds(page, 20.0, 200.0, 5.0)
+            # 第一张内容末行约在 y=110，下界应停在其后、且远低于第二张标题(215)
+            assert bottom > 110
+            assert bottom < 215
+        finally:
+            cutter.close()
+
+    def test_bounds_cover_own_content(self, tmp_path):
+        """边界覆盖本回单全部内容（不把本回单末行漏掉）"""
+        pdf = self._page_with_two_receipts(tmp_path)
+        cutter = ReceiptCutter(str(pdf))
+        cutter._open()
+        try:
+            page = cutter.doc[0]
+            top, bottom = cutter._snap_clip_bounds(page, 20.0, 200.0, 5.0)
+            assert top <= 30          # 含标题行
+            assert bottom >= 105      # 含温馨提示行
+        finally:
+            cutter.close()
+
+    def test_fallback_when_no_text(self, tmp_path):
+        """页面无文本（纯图片回单）→ 回退原始区域 ± margin，不抛异常"""
+        import fitz
+        pdf = tmp_path / "blank.pdf"
+        doc = fitz.open()
+        doc.new_page().draw_rect(fitz.Rect(10, 10, 500, 300), color=(1, 0, 0))
+        doc.save(str(pdf))
+        doc.close()
+        cutter = ReceiptCutter(str(pdf))
+        cutter._open()
+        try:
+            page = cutter.doc[0]
+            top, bottom = cutter._snap_clip_bounds(page, 20.0, 150.0, 5.0)
+            assert top == 15.0 and bottom == 155.0
+        finally:
+            cutter.close()
+
+    def test_cut_pdf_excludes_next_receipt_text(self, tmp_path):
+        """端到端：cut_and_save 产出的切片 PDF 不含下一张回单的内容"""
+        import fitz
+        from receipt_cutter import ReceiptSlice
+        pdf = self._page_with_two_receipts(tmp_path)
+        cutter = ReceiptCutter(str(pdf))
+        cutter._open()
+        try:
+            page = cutter.doc[0]
+            ys = []
+            for blk in page.get_text("dict")["blocks"]:
+                for ln in blk.get("lines", []):
+                    txt = "".join(sp["text"] for sp in ln["spans"])
+                    if "收付款业务回单" in txt:
+                        ys.append(ln["bbox"][1])
+            assert len(ys) == 2, "应构造出两张回单标题"
+            s = ReceiptSlice(page_idx=0, y_top=ys[0], y_bottom=ys[1],
+                             title="收付款业务回单", amount=100.0,
+                             amount_raw="100.00", payer="甲公司", payee="某人",
+                             date="2026-08-06", receipt_no="R001", remark="",
+                             bank_type="pingan", text="")
+            out = tmp_path / "slice.pdf"
+            cutter.cut_and_save(s, str(out))
+            doc = fitz.open(str(out))
+            try:
+                text = doc[0].get_text()
+            finally:
+                doc.close()
+            assert "甲公司" in text                 # 本回单内容在
+            assert "乙公司" not in text             # 下一张内容不混入
+            assert text.count("收付款业务回单") == 1  # 标题只出现一次
+        finally:
+            cutter.close()
