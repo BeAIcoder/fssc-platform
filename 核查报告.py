@@ -29,6 +29,22 @@ def load_v2_data() -> dict:
     return json.loads(V2_MATCH_FILE.read_text(encoding="utf-8"))
 
 
+def _load_v2_data_safe(context: str) -> dict | None:
+    """报告生成期间安全加载 V2 数据。
+
+    文件缺失时返回 None（报告标注"明细不可用"），不中断报告生成；
+    硬退出仅保留给 main() 入口的 load_v2_data()。
+
+    Args:
+        context: 日志中标注的用途（如"未匹配明细"）。
+    """
+    try:
+        return load_v2_data()
+    except SystemExit:
+        log_error("核查报告", f"{context}：V2 数据不可用，跳过明细表")
+        return None
+
+
 def build_reconciliation_report(v2_data: dict) -> dict:
     """用 reconciliation 引擎做台账 vs BIP 记录对账。
 
@@ -203,6 +219,8 @@ def generate_final_report(
     lines.append("")
 
     # 四、未匹配记录
+    # 明细数据：优先用调用方传入的 v2_data；缺失时安全重载（不可用则降级跳过明细）
+    detail_data = v2_data if v2_data is not None else _load_v2_data_safe("报告明细")
     if unmatched > 0:
         lines.append("## 四、V2 未匹配记录（29条）")
         lines.append("")
@@ -210,16 +228,17 @@ def generate_final_report(
         lines.append("")
         lines.append("| 单据编号 | 收款人 | 付款金额 | 期间 | 账簿 | 未匹配原因 |")
         lines.append("|----------|--------|----------|------|------|------------|")
-        # 重新加载 V2 获取 unmatched 详情
-        v2_data = load_v2_data()
-        for r in v2_data.get("unmatched", []):
-            doc_no = r.get("单据编号", "")
-            payee = r.get("收款人", "")[:20]
-            amount = r.get("付款金额", 0)
-            period = r.get("期间", "")
-            book = r.get("账簿简称", "")
-            reason = r.get("原因", "")[:50]
-            lines.append(f"| {doc_no} | {payee} | {amount} | {period} | {book} | {reason} |")
+        if detail_data is not None:
+            for r in detail_data.get("unmatched", []):
+                doc_no = r.get("单据编号", "")
+                payee = r.get("收款人", "")[:20]
+                amount = r.get("付款金额", 0)
+                period = r.get("期间", "")
+                book = r.get("账簿简称", "")
+                reason = r.get("原因", "")[:50]
+                lines.append(f"| {doc_no} | {payee} | {amount} | {period} | {book} | {reason} |")
+        else:
+            lines.append("|（V2 明细数据不可用，跳过明细）| | | | | |")
         lines.append("")
 
     # 四-2、端到端一致性追踪表（单条记录级）
@@ -229,8 +248,6 @@ def generate_final_report(
     lines.append("")
     lines.append("| 单据编号 | BIP凭证号 | 账簿 | 期间 | 金额匹配 | 对账状态 |")
     lines.append("|----------|-----------|------|------|----------|----------|")
-    # 用传入的 v2_data 或重新加载
-    trace_data = v2_data if v2_data is not None else load_v2_data()
     # 构建对账结果索引：recon_result 里 matched_records 含单据编号
     recon_matched_docs: set[str] = set()
     recon_unmatched_docs: set[str] = set()
@@ -243,7 +260,7 @@ def generate_final_report(
         if doc:
             recon_unmatched_docs.add(doc)
 
-    matched_records = trace_data.get("matched", [])
+    matched_records = detail_data.get("matched", []) if detail_data is not None else []
     # 只展示前 50 条（避免表格过长），标注总数
     show_count = min(50, len(matched_records))
     for r in matched_records[:show_count]:

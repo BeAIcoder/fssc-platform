@@ -18,6 +18,14 @@ enabled = true
 args = "--headless"
 description = "FSSC 门户附件下载（headless 浏览器+凭据）"
 
+# 独立按需下载：付款单+审批附件（按 项目-标题 组织，不含银行回单）
+# 默认禁用，不参与 --stage all；如需运行: python run_platform.py --stage download-payments
+[[stage]]
+name = "download-payments"
+script = "download_payments.py"
+enabled = false
+description = "付款单+审批附件下载（按 项目-标题 组织，不含银行回单）"
+
 [[stage]]
 name = "bip-export"
 script = "bip_export_vouchers.py"

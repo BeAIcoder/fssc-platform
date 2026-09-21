@@ -1,7 +1,7 @@
 # FSSC 财务共享平台自动化系统 — SPEC
 
-> **更新日期**: 2026-08-04
-> **版本**: v3.2
+> **更新日期**: 2026-09-18
+> **版本**: v3.8（全面代码审查修复版：P0×4/P1×10/P2×7，详见 `代码审查报告_2026-09-18.md` 与 `当前进度.md`）
 
 ---
 
@@ -28,6 +28,11 @@
 | 9 | **ABC三系统联动合并** | 以台账为引导（含全部5种业务来源），合并凭证(B)+回单/付款单/附件/审批(A+C)为6级排序PDF |
 | 10 | **补凭证+回单去重** | 为项目合并PDF补入BIP凭证首页，平安/建行回单去重，中行回单按金额筛选 |
 | 11 | **一对一核实** | 逐条验证合并PDF的金额/收款人/单据编号/页面顺序，输出核对台账 |
+| 12 | **付款单+审批附件下载** | 独立按需下载指定项目自某日起的付款记录，按 **实际支付日期起止** 筛选（与付款池查询一致），按 `项目-标题` 组织每条一个PDF，**不含银行回单**；差旅/招待申请单放首页（正确URL），合并前按 **PDF页指纹** 去重（防审批流程首尾重复） |
+| 13 | **泛用下载小工具** | `download_tool_gui.py` tkinter 全中文 GUI（待付池会计付款单下载工具）：手动用户名/密码、**验证码图片弹窗手动输入**、项目/单据类型多选、实际支付日期起止、保存路径、无头模式；**瘦身 exe + 整合浏览器**（离线可用，browsers/ 缺失时经国内镜像兜底下载）；图片转 PDF **横竖排自适应**（横版图片用横版 A4，不再压成竖排） |
+| 14 | **下载记录回单匹配** | `receipt_matcher.py`：下载报告.json vs 银行回单 PDF（ReceiptCutter 自动切分），要求**金额一致（≤0.01元）+ 付款人身份一致**（**账号优先**：完整一致；尾8位兜底仅限两侧长度不同的截断/补零场景，等长不同串一律判不同账户（v3.8 收紧防尾号碰撞串户）；可解决项目户名别名；账号缺失回退户名归一化互相包含）；**跨文件按回单号去重**（银行多份导出同批交易）；**薪酬付款单分组求和**（类别+批次分组，组总额与回单匹配，组内任一账号/户名一致即通过）；发票补录单标记无需匹配；**内部划转一收一付消歧**（镜像回单按付款账号+收款账号+金额归并，账号归属校验）；回单占用管理防串用；输出红黄绿分级 xlsx 报告（含账号比对列+备注列）+ 命中回单切片；GUI 内置「银行回单匹配」面板；**「匹配+合并」**：一致记录的回单切片与付款单 PDF 按付款单号合并（付款单在前回单附后，发票补录单不合并）；旧版报告兼容（金额从文件名兜底 + 金额唯一命中降级）；8 月实测：49 条一致 33 + 无需匹配 16 = 全部闭环（需复核 0） |
+| 15 | **凭据加密** | `.env` 敏感字段（USERNAME/PASSWORD/BIP_USERNAME/BIP_PASSWORD）Fernet 加密为 `ENC:<token>`，密钥 `.secret.key` 随交付物携带（不绑机器），运行时透明解密（`encrypt_credentials.py` 一键加密） |
+| 16 | **发票补录单下载** | `invoice_supplement.py`（v3.7）：独立菜单「发票补录→发票补录单查询」筛**单据状态=审批通过**，`viewDocDetail("AP08", id)` 打开详情，审批表+附件合并；单据编号前缀=公司代码自动映射项目（支持白名单/账号权限全量两种模式）；日期范围按**制单日期**过滤（字段自适应识别）；实测 17 条审批通过、3 条端到端通过 |
 
 ---
 
@@ -40,8 +45,8 @@
 | 数据处理 | Pandas + openpyxl | Excel 读写、台账生成 |
 | PDF 处理 | PyMuPDF + pypdf + reportlab | PDF 合并、切分、图片转 PDF |
 | 图像处理 | Pillow | 截图、OCR 预处理 |
-| OCR | ddddocr | 验证码自动识别 |
-| 测试 | pytest | 单元测试 + 集成测试（961 passed） |
+| OCR | ddddocr | 验证码自动识别（CLI 默认；GUI 可手动输入验证码） |
+| 测试 | pytest | 单元测试 + 集成测试（1193 passed） |
 
 ---
 
@@ -56,7 +61,10 @@
 | `merge_abc.py` | ABC三系统联动合并，凭证+回单+付款单+发票+附件+审批 → 6级排序合并PDF |
 | `fix_vouchers_and_receipts.py` | 补凭证+回单去重，为项目合并PDF补入BIP凭证页+回单去重+中行筛选 |
 | `verify_abc.py` | 一对一核实，逐条验证合并PDF的金额/收款人/页面顺序 |
-| `platform.toml` | 8 阶段配置（时序+参数），单文件控制全流程 |
+| `download_payments.py` | 付款单+审批附件下载（按 项目-标题 组织，每条一个PDF，不含银行回单） |
+| `download_tool_gui.py` | 泛用 GUI 下载工具（tkinter 全中文，手动凭据/项目/单据/日期/路径/无头） |
+| `DownloadTool.spec` | GUI 工具 PyInstaller 单文件打包配置 |
+| `platform.toml` | 阶段配置（时序+参数），单文件控制全流程（含 download-payments 独立按需阶段） |
 | `config.py` | 全局配置（账簿映射/UI常量/目录路径/凭据解密） |
 
 ### 4.2 自动化核心
@@ -70,7 +78,7 @@
 | `filter.py` | 筛选条件设置（日期、业务来源） |
 | `data_extractor.py` | 表格数据提取，30+ 列映射 |
 | `page_utils.py` | 安全点击、元素等待、错误恢复 |
-| `selectors.py` | 所有 CSS 选择器集中管理 |
+| `ui_selectors.py` | 所有 CSS 选择器集中管理（v3.8 自 selectors.py 改名，根治与标准库同名冲突） |
 
 ### 4.3 BIP 凭证系统
 
@@ -92,7 +100,8 @@
 | `application_exporter.py` | 申请单及审批表导出 |
 | `pdf_merger.py` | PDF 合并 |
 | `worker_agent.py` | 单条记录完整流水线 |
-| `batch_export_v5.py` | V5 批量导出核心 |
+| `batch_export_v5.py` | V5 批量导出核心（被 download_payments 复用） |
+| `download_payments.py` | 按项目-标题下载付款单+审批附件（实际支付日期筛选，8种来源——发票补录单分流至 invoice_supplement，页指纹去重） |
 
 ### 4.5 台账 + 银行回单
 
@@ -105,6 +114,8 @@
 | `receipt_extractor.py` | 回单裁切 GUI（桌面工具） |
 | `match_engine.py` | 5 维度加权评分引擎 |
 | `match_and_verify.py` | 全量匹配 → verified/unverified 分类 |
+| `receipt_matcher.py` | 下载报告回单匹配（金额+付款人身份【账号优先】一致，跨文件回单号去重，xlsx 分级报告） |
+| `invoice_supplement.py` | 发票补录单（AP08）下载：独立查询页筛审批通过 → viewDocDetail 详情 → 审批表+附件合并（制单日期过滤，字段自适应） |
 
 ### 4.6 工具模块 (utils/)
 
@@ -115,13 +126,18 @@
 | `utils/pdf_utils.py` | PDF合并/拆分/提取/打开(open_pdf统一入口) |
 | `utils/text_utils.py` | 公司名称标准化 |
 | `utils/report_utils.py` | Excel报告生成、颜色样式 |
+| `utils/page_classify.py` | 页面/文件分类纯函数（付款单/审批/混合页判定） |
+| `utils/bank_parsers.py` | 银行回单字段解析纯函数（中行BOC/建行CCB） |
 
 ### 4.7 平台化模块
 
 | 文件 | 职责 |
 |------|------|
 | `scripts/build_exe.py` | onedir 打包脚本（pytest→PyInstaller→复制浏览器→配置） |
+| `scripts/build_download_tool.py` | 下载工具 打包脚本（PyInstaller→复制浏览器到 browsers/→复制 .env；离线可用） |
 | `scripts/bundle_browser.py` | Playwright Chromium 复制（含 locales 裁剪） |
+| `dev/smoke_test_exe.py` | exe 黑盒冒烟（启动→窗口验证→进程清理，frozen 环境验证） |
+| `dev/run_pyflakes.py` | pyflakes 全量检查入口（65 文件 0 问题） |
 | `scripts/ci_check.py` | 本地 CI 质量门禁 |
 | `encrypt_credentials.py` | 凭据加密（ENC: 格式） |
 | `secrets_manager.py` | 加密凭据透明解密 |
@@ -132,12 +148,12 @@
 ### 4.8 测试
 
 ```
-tests/ — 52个测试文件，961个测试通过
+tests/ — 56个测试文件，1066个测试通过（16 skipped）
 ```
 
 ---
 
-## 5. 平台 8 阶段流水线
+## 5. 平台阶段流水线
 
 ```
 python run_platform.py --stage all
@@ -151,6 +167,9 @@ python run_platform.py --stage all
   fix        → fix_vouchers_and_receipts.py (回单去重+凭证修正)
   verify     → verify_abc.py              (198/198 = 100%核实)
 ```
+
+> 另有独立按需阶段 `download-payments`（默认 `enabled=false`，不参与 `--stage all`），用于单独下载付款单+审批附件：
+> `python run_platform.py --stage download-payments` 或 `python download_payments.py --headless`
 
 ### 常用命令
 
@@ -238,9 +257,15 @@ output/
 ├── bip_voucher_split/                 # BIP凭证拆分
 ├── BankReceiptMatch/                  # 银行回单匹配结果
 ├── 合并PDF_{日期}/                    # merge_abc输出
-└── 最终合并PDF_{日期}/                # fix+最终产出
-    ├── {项目}_{业务来源}_{收款人}_{金额}元_{单据编号}.pdf  (198个)
-    └── 核对台账_{日期}.xlsx           (198/198 ≈ 100%)
+├── 最终合并PDF_{日期}/                # fix+最终产出
+│   ├── {项目}_{业务来源}_{收款人}_{金额}元_{单据编号}.pdf  (198个)
+│   └── 核对台账_{日期}.xlsx           (198/198 ≈ 100%)
+└── download_payments/                 # 独立按需下载（付款单+审批附件，不含回单）
+    ├── {项目}/{标题}/{单据编号}_{业务来源}_{收款人}_{金额}元.pdf
+    ├── 下载报告.json                  # 含 amount/payee/汇出账户名称等匹配字段
+    └── 回单匹配/                      # receipt_matcher 输出
+        ├── 回单匹配报告.xlsx          # 红黄绿分级（一致/需复核/不符/未找到）
+        └── 已匹配/{单据编号}_{金额}元.pdf  # 命中回单切片
 ```
 
 ---
@@ -249,35 +274,46 @@ output/
 
 | 指标 | 值 |
 |------|-----|
-| 测试通过 | 961 |
+| 测试通过 | 1066 |
 | 测试失败 | 0 |
 | pyflakes 问题 | 0 |
 | 日志覆盖 | 20+个模块（log_console 统一） |
 | sleep 常量化 | 全量（含子秒级4常量） |
 | timeout 常量化 | 全量（含6级超时常量） |
+| PDF资源泄漏 | 0（doc.close() 全部在 finally 块中） |
+| PDF操作统一 | open_pdf/extract_text_from_page/get_page_count/merge_pdfs |
 | 死代码 | 0 |
 | 裸 except | 0 |
 | 静默 except（吞错误） | 0（全量清除） |
 | 死常量 | 0 |
 | 账簿映射数据源 | 1处（config.py） |
 | env-overridable 常量 | 21个（12原有+9新增） |
-| utils/ 测试覆盖 | 5/5 (100%) |
+| utils/ 测试覆盖 | 7/7 (100%) |
 | _log 重复定义 | 0（统一到 logger.log_console） |
 | parse_amount 重复 | 0（统一到 to_float） |
 | Excel 颜色常量重复 | 0（统一到 ColorScheme） |
 | safe_filename 重复 | 0（统一到 utils.ledger_utils） |
+| fitz.open/get_text 直调 | 0（统一到 open_pdf/extract_text_from_page） |
+| 类型注解缺失 | 0（全量补全 -> None/str/bool等） |
+| 硬编码金额容差 | 0（统一到 config.AMOUNT_TOLERANCE） |
+| print()警告→log_error | 0（全量迁移） |
+| 进度print()→log_console | 0（全量迁移） |
+| 银行回单解析重复 | 0（提取到 utils/bank_parsers.py） |
+| 优化轮次 | 18轮 |
+| 独立按需下载脚本 | download_payments.py（复用 BatchExporterV5，不含银行回单） |
 
 ---
 
 ## 11. 注意事项
 
 1. **FSSC_BASE_URL 必须配置**: `.env` 中必须设置 `FSSC_BASE_URL=http://fssc.REDACTED_DOMAIN.com`，无默认值
-2. **凭据加密**: 建议运行 `python encrypt_credentials.py` 对 .env 中的密码使用 ENC: 格式加密
+2. **凭据加密（已启用）**: 根目录与交付物 `.env` 中的 4 个凭据字段已加密为 ENC: 格式；换机时 `.env` 与 `.secret.key` 必须成对携带，密钥丢失无法解密；新增凭据用 `python encrypt_credentials.py` 重新加密；**密码修改后**运行 `dev\update_credentials.bat` 更新（.env 凭据失效会导致 CLI/脚本登录报「用户名或密码错误」，GUI 手动输入不受影响）
 3. **BIP 凭证数据**: BIP 系统中 2026 年凭证可能尚未全部录入，bip-print 阶段部分凭证会失败（非代码问题）
 4. **耗时**: 全流程约需 50-60 分钟（FSSC下载 40-50 分钟 + 其余阶段 10 分钟）
 5. **断点续跑**: 如中途失败，使用 `--resume` 跳过已成功阶段
-6. **打包**: `python scripts/build_exe.py` 构建 onedir 分发包（~849MB），需 Playwright Chromium 外置
+6. **打包**: `python scripts/build_exe.py` 构建 onedir 分发包（~849MB），需 Playwright Chromium 外置；GUI 下载工具用 `python scripts/build_download_tool.py` 构建**瘦身 exe + 整合浏览器**（~800MB，离线可用）
+7. **浏览器 revision（源码模式）**: 全局 ms-playwright 的 chromium-1223 可能被外部清理；`browser_manager` 会自动回退项目根 `browsers/`（内置 1223，与 playwright 1.60.0 绑定，升级需同步）
 
 ---
 
-*SPEC v3.2 — 2026-08-04 — 一条命令跑通全流程(198/198=100%)，代码质量15轮优化，961测试通过*
+*SPEC v3.8 — 2026-09-18 — 全面代码审查（代码审查报告_2026-09-18.md：P0×4/P1×10/P2×9/P3×8）并修复全部 P0/P1 与主要 P2：路径穿越防护（resolve_under + safe_filename 过滤 `..` + rmtree 二次校验）、verify_abc 金额提取防裸整数误判、回单占用防串用、SSO token 日志脱敏、页指纹全文 hash、跨页回单保留、详情 frame 兜底校验防张冠李戴、断点续跑与保存目录脱钩+原子合并（.part→rename）、状态文件原子写、partial 状态机补全、selectors.py 改名 ui_selectors.py（根治标准库同名冲突，spec hiddenimports 已同步）、尾号匹配收紧、BIP 容差收口 0.01、附件 %PDF 魔数校验、browser_manager log_console 缺失导入修复，1193 测试通过（+31）；v3.8 增补定稿（2026-09-19）：详情 iframe 残留修复（frames 只增不减致薪酬连续失败，关闭时真正移除详情类 iframe）+ 薪酬组 payee 归属（类别缺失按同批次同付款对象归组）+ GUI 标题版本号（config.APP_VERSION）+ 日志轮转（automation/debug 10MB 自动轮转），1198 测试通过；SPEC v3.7 — 2026-09-18 — 凭据加密（.env 4字段 ENC: 化，密钥随交付物，改密后 `dev\update_credentials.bat` 更新）+ 图片转 PDF 横竖排自适应（横版图片不再压成竖排）+ 银行回单匹配（receipt_matcher：金额一致+付款人身份账号优先，跨文件回单号去重，薪酬分组求和，内部划转一收一付消歧，发票补录单免匹配，GUI 面板+CLI）+ 发票补录单下载（invoice_supplement：独立查询页筛审批通过，viewDocDetail 详情，审批表+附件合并，制单日期过滤字段自适应，实测 17 条审批通过/3 条端到端通过）+ 停止功能修复（stopped 消息复位/登录导航检查点/关闭超时）+ DEBUG 日志（logs/debug.log，GUI 勾选框+CLI --debug，六模块埋点）+ 浏览器兜底（全局 1223 被清时自动回退项目内置 browsers/），1162 测试通过；核心算法详见 `算法实现.md`；v3.6.2 — 2026-08-20 — 迁移后固化版：GUI exe 构建+冒烟通过（dev/smoke_test_exe.py），修复 cryptography 缺包/spec SPECPATH/核查报告 sys.exit 中断/chromium-1223 失配（v3.6）+ 空文本页指纹碰撞误删附件（v3.6.1，人工检测通过）+ 同类隐患全量排查修复 merge_abc 4处/GUI 2处（v3.6.2，1073 测试通过）；2026-08-11 — 一条命令跑通全流程(198/198=100%)，download_payments 实际支付日期 7 月 41/41 下载成功，新增 GUI 下载工具（单exe打包）及 6 项 BUG 修复（含验证码手动输入）*

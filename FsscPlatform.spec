@@ -17,7 +17,8 @@ import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_all
 
-PROJECT = Path(r"D:\Documents\AICode\Trae\zhaodaifei")
+# PyInstaller 用 exec() 执行 spec，没有 __file__；SPECPATH 是其注入的 spec 所在目录
+PROJECT = Path(SPECPATH)
 
 # ── 数据文件 ──
 datas = [
@@ -84,7 +85,7 @@ hiddenimports = [
     "api_client",
     "worker_agent",
     "page_utils",
-    "selectors",
+    "ui_selectors",
     "print_detail",
     "gen_combined_payment_ledger",
     # 第三方关键模块（PyInstaller 可能遗漏）
