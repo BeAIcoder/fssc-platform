@@ -77,6 +77,68 @@ def find_chromium_dir(browsers_path: Path) -> Path | None:
     return headless_dirs[0] if headless_dirs else None
 
 
+def required_revisions() -> set[str]:
+    """读取 playwright 所需浏览器版本号（如 chromium-1223 的 1223）。
+
+    无头模式使用 chromium_headless_shell-{rev}，有头模式使用 chromium-{rev}，
+    版本号必须与 playwright 内置 browsers.json 一致，否则 exe 运行时报
+    "Executable doesn't exist" 错误。
+
+    Returns:
+        需要的 revision 集合（如 {"1223"}），读取失败返回空集。
+    """
+    try:
+        import json
+        import playwright
+        from pathlib import Path
+        p = Path(playwright.__file__).parent
+        for bp in (p / "driver" / "package" / "browsers.json", p / "browsers.json"):
+            if bp.exists():
+                data = json.loads(bp.read_text(encoding="utf-8"))
+                return {
+                    str(b.get("revision"))
+                    for b in data.get("browsers", [])
+                    if b.get("name") in ("chromium", "chromium-headless-shell")
+                }
+    except Exception:
+        pass
+    return set()
+
+
+def _copy_browser_dir(browsers_path: Path, target: Path, pattern: str, rev: str | None) -> list[Path]:
+    """复制符合版本要求的浏览器目录到目标 browsers/。
+
+    优先复制指定 rev 的目录（playwright 实际需要），无匹配时取最新。
+
+    Args:
+        browsers_path: 源 ms-playwright 目录。
+        target: 目标 browsers 目录。
+        pattern: 目录名模式，如 "chromium-*" / "chromium_headless_shell-*"。
+        rev: 需要的 revision；为 None 或未匹配时取最新。
+
+    Returns:
+        复制的目标目录列表。
+    """
+    candidates = sorted(
+        browsers_path.glob(pattern),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not candidates:
+        return []
+    chosen = candidates[0]
+    if rev:
+        exact = [c for c in candidates if c.name.endswith(rev)]
+        if exact:
+            chosen = exact[0]
+    dest = target / chosen.name
+    if dest.exists():
+        shutil.rmtree(dest)
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(chosen, dest)
+    return [dest]
+
+
 def main():
     if len(sys.argv) < 2:
         print("用法: python scripts/bundle_browser.py <目标目录>")
@@ -93,60 +155,59 @@ def main():
         print("  或设置环境变量 PLAYWRIGHT_BROWSERS_PATH")
         sys.exit(1)
 
-    chromium_dir = find_chromium_dir(browsers_path)
-    if not chromium_dir:
-        print(f"[错误] 在 {browsers_path} 中未找到 chromium 目录。")
+    # 确定需要复制的版本（headless shell 与 chromium 必须同版本，否则 exe 无头模式报错）
+    revs = required_revisions()
+    rev = sorted(revs)[-1] if revs else None
+    print(f"[info] playwright 需要 revision: {revs if revs else '(未知)'}")
+
+    # 复制 chromium（有头模式）与 chromium_headless_shell（无头模式）
+    copied_dirs = []
+    chromium_dirs = _copy_browser_dir(browsers_path, target, "chromium-*", rev)
+    copied_dirs += chromium_dirs
+    headless_dirs = _copy_browser_dir(browsers_path, target, "chromium_headless_shell-*", rev)
+    copied_dirs += headless_dirs
+
+    if not copied_dirs:
+        print("[错误] 在浏览器目录中未找到 chromium / chromium_headless_shell。")
         print("  请执行: playwright install chromium")
         sys.exit(1)
 
-    print(f"[info] 源浏览器: {chromium_dir}")
-    print(f"[info] 目标目录: {target}")
+    # 裁剪各 chromium 目录的 locales：只保留中文和英文（省 ~42MB）
+    for dest in copied_dirs:
+        for base in ("chrome-win64", "chrome-win", "chrome-linux"):
+            locales_dir = dest / base / "locales"
+            if locales_dir.exists():
+                keep = {"zh.pak", "zh-CN.pak", "zh-TW.pak", "en.pak", "en-US.pak", "en-GB.pak"}
+                removed = 0
+                for pak in locales_dir.glob("*.pak"):
+                    if pak.name not in keep:
+                        pak.unlink()
+                        removed += 1
+                if removed:
+                    print(f"[info] 裁剪 locales ({dest.name}): 删除 {removed} 个非中英文语言包 (省 ~{removed * 0.2:.0f}MB)")
 
-    # 复制
-    dest = target / chromium_dir.name
-    if dest.exists():
-        print(f"[info] 目标已存在，先删除: {dest}")
-        shutil.rmtree(dest)
-
-    target.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(chromium_dir, dest)
-
-    # 裁剪 locales：只保留中文和英文（省 ~42MB）
-    locales_dir = dest / "chrome-win64" / "locales"
-    if not locales_dir.exists():
-        locales_dir = dest / "chrome-win" / "locales"
-    if locales_dir.exists():
-        keep = {"zh.pak", "zh-CN.pak", "zh-TW.pak", "en.pak", "en-US.pak", "en-GB.pak"}
-        removed = 0
-        for pak in locales_dir.glob("*.pak"):
-            if pak.name not in keep:
-                pak.unlink()
-                removed += 1
-        if removed:
-            print(f"[info] 裁剪 locales: 删除 {removed} 个非中英文语言包 (省 ~{removed * 0.2:.0f}MB)")
-
-    # 验证
-    # Windows: chrome-win/chrome.exe
-    # Linux: chrome-linux/chrome
-    # macOS: chrome-mac/Chromium.app
-    exe_candidates = [
-        dest / "chrome-win" / "chrome.exe",
-        dest / "chrome-win64" / "chrome.exe",
-        dest / "chrome-linux" / "chrome",
-        dest / "chrome-mac" / "Chromium.app",
-    ]
+    # 验证：至少存在一个可执行文件
+    exe_candidates = []
+    for dest in copied_dirs:
+        exe_candidates += [
+            dest / "chrome-win" / "chrome.exe",
+            dest / "chrome-win64" / "chrome.exe",
+            dest / "chrome-linux" / "chrome",
+            dest / "chrome-mac" / "Chromium.app",
+        ]
     found = any(p.exists() for p in exe_candidates)
     if found:
-        size_mb = sum(f.stat().st_size for f in dest.rglob("*") if f.is_file()) / 1024 / 1024
+        size_mb = sum(f.stat().st_size for f in target.rglob("*") if f.is_file()) / 1024 / 1024
         print(f"[成功] 浏览器已复制 ({size_mb:.0f} MB)")
-        print(f"  路径: {dest}")
+        for d in copied_dirs:
+            print(f"  路径: {d}")
     else:
         print("[警告] 浏览器已复制但未找到可执行文件，请检查目录结构。")
-        print(f"  期望: {exe_candidates[0]}")
 
     # 写入标记文件（供 EXE 启动时验证）
     marker = target / ".browsers_ready"
-    marker.write_text(f"chromium={chromium_dir.name}\n", encoding="utf-8")
+    names = ",".join(d.name for d in copied_dirs)
+    marker.write_text(f"dirs={names}\nrevision={rev or ''}\n", encoding="utf-8")
     print(f"[info] 标记文件: {marker}")
 
 

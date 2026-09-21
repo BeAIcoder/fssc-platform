@@ -2,7 +2,7 @@
 # 自动循环运行BIP凭证打印，利用断点续打功能
 # 每次运行完成后自动检查是否还有遗漏，继续下一轮
 
-cd "D:\Documents\AICode\Trae\zhaodaifei"
+cd "$(dirname "$0")"
 
 # 目标总数 = 198（169 条已匹配 + 29 条未匹配），须与「当前进度.md」保持一致
 TOTAL_TARGET=198

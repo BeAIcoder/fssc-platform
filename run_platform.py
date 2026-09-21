@@ -70,6 +70,7 @@ STAGE_REGISTRY: dict[str, tuple[str, str, bool]] = {
     "merge_abc.py": ("merge_abc", "main", False),
     "fix_vouchers_and_receipts.py": ("fix_vouchers_and_receipts", "main", False),
     "verify_abc.py": ("verify_abc", "main", False),
+    "download_payments.py": ("download_payments", "main", False),
 }
 
 
