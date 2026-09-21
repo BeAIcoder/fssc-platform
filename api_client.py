@@ -60,7 +60,7 @@ class APIClient:
         self._cookies = cookies
         if token:
             self._headers["Authorization"] = f"Bearer {token}"
-        log_operation("设置API认证信息", f"Token: {'***' + token[-8:] if token and len(token) > 8 else '已设置'}")
+        log_operation("设置API认证信息", f"Token: {'已设置(已脱敏)' if token else '未设置'}")
 
     def update_endpoints(self, categorized_endpoints: dict[str, list[dict]]) -> None:
         """从 APIAnalyzer 的发现结果更新端点缓存。

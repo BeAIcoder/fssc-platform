@@ -14,7 +14,7 @@ from browser_manager import BrowserManager
 from auth import AuthManager
 from logger import log_operation, log_error, log_audit
 from page_utils import safe_click, recover_from_error
-from selectors import SELECTORS
+from ui_selectors import SELECTORS
 import config
 
 # 兼容直接引用
@@ -25,14 +25,23 @@ FSSC_BASE_URL = config.FSSC_BASE_URL
 class Navigator:
     """管理财务共享平台的导航流程，从门户首页到目标功能模块。"""
 
-    def __init__(self, browser_manager: BrowserManager) -> None:
+    def __init__(
+        self,
+        browser_manager: BrowserManager,
+        username: str | None = None,
+        password: str | None = None,
+    ) -> None:
         """初始化导航器。
 
         Args:
             browser_manager: 浏览器管理器实例。
+            username: 登录用户名，为 None 时用 config/.env。
+            password: 登录密码，为 None 时用 config/.env。
         """
         self._bm = browser_manager
-        self._auth = AuthManager(browser_manager)
+        self._auth = AuthManager(browser_manager, username=username, password=password)
+        self._username = username
+        self._password = password
 
     async def go_to_financial_platform(self) -> bool:
         """导航到财务共享平台 (财务共享平台地址) 并完成登录。
@@ -64,7 +73,9 @@ class Navigator:
                     form={"ip": FSSC_BASE_URL.replace("http://", "").replace("https://", "")},
                 )
                 token_data = await response.json()
-                log_operation("获取FSSC token", str(token_data))
+                # 安全：token 是有效会话凭证，禁止落盘，仅记录 success 字段
+                log_operation("获取FSSC token",
+                              f"success={token_data.get('success')}")
                 if token_data.get("success") and token_data.get("data"):
                     break
 
@@ -84,11 +95,12 @@ class Navigator:
                     log_operation("FSSC直接访问", "成功（session有效）")
                     return True
 
-                # 尝试用 FSSC 凭据直接登录
+                # 尝试用 FSSC 凭据直接登录（优先使用显式传入的凭据，其次 .env）
                 try:
-                    from config import USERNAME, PASSWORD
-                    await page.fill('input[name="username"]', USERNAME)
-                    await page.fill('input[name="password"]', PASSWORD)
+                    username = self._username if self._username is not None else config.USERNAME
+                    password = self._password if self._password is not None else config.PASSWORD
+                    await page.fill('input[name="username"]', username)
+                    await page.fill('input[name="password"]', password)
                     # 点击登录按钮
                     login_btn = page.locator('button:has-text("登录"), input[type="submit"], #dologin').first
                     if await login_btn.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
@@ -109,7 +121,9 @@ class Navigator:
             # 使用 token 跳转财务共享平台
             fssc_login_url = f"{FSSC_BASE_URL}/login/checkLogin/{token}"
             await page.goto(fssc_login_url, wait_until="domcontentloaded")
-            log_operation("跳转财务共享平台", f"URL: {fssc_login_url}")
+            # 安全：URL 内含 token，日志只记录脱敏形式
+            log_operation("跳转财务共享平台",
+                          f"URL: {FSSC_BASE_URL}/login/checkLogin/***")
 
             # 等待页面加载
             try:

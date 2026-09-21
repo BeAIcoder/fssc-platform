@@ -12,7 +12,7 @@ from browser_manager import BrowserManager
 from config import FSSC_BASE_URL
 import config
 from logger import log_operation, log_error, log_audit
-from selectors import SELECTORS
+from ui_selectors import SELECTORS
 
 
 class DetailPageHandler:

@@ -292,7 +292,7 @@ class PDFMerger:
             return None
 
         try:
-            from reportlab.lib.pagesizes import A4
+            from reportlab.lib.pagesizes import A4, landscape
             from reportlab.lib.utils import ImageReader
             from reportlab.pdfgen import canvas
 
@@ -303,8 +303,8 @@ class PDFMerger:
             img_reader = ImageReader(image_path)
             img_width, img_height = img_reader.getSize()
 
-            # 计算缩放以适应 A4 页面
-            page_width, page_height = A4
+            # 横版图片用横版A4页面，避免横排内容被压进竖版页面文字过小
+            page_width, page_height = landscape(A4) if img_width > img_height else A4
             margin = 36  # 0.5 inch margin
             available_w = page_width - 2 * margin
             available_h = page_height - 2 * margin
@@ -315,7 +315,7 @@ class PDFMerger:
             x = (page_width - draw_w) / 2
             y = (page_height - draw_h) / 2
 
-            c = canvas.Canvas(pdf_path, pagesize=A4)
+            c = canvas.Canvas(pdf_path, pagesize=(page_width, page_height))
             c.drawImage(
                 ImageReader(image_path),
                 x, y,

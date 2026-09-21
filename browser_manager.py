@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Optional
@@ -10,7 +11,7 @@ from playwright.async_api import async_playwright, Browser, BrowserContext, Page
 
 from config import OUTPUT_DIR
 import config
-from logger import log_operation, log_error
+from logger import log_operation, log_error, log_debug, log_console
 
 
 class BrowserManager:
@@ -33,12 +34,49 @@ class BrowserManager:
         # Worker 专用的 Page 池：每个 worker 拥有独立的 Page 实例
         self._worker_pages: dict[int, Page] = {}
 
+    # 项目内置浏览器 revision（与 requirements.lock 的 playwright 1.60.0 绑定；
+    # 升级 playwright 时需同步更新此处与项目根 browsers/）
+    _BROWSER_REVISIONS = ("chromium-1223", "chromium_headless_shell-1223")
+
+    @staticmethod
+    def _ensure_browsers_available() -> None:
+        """源码模式浏览器兜底：全局 ms-playwright 缺当前 revision 时回退项目内置。
+
+        全局浏览器目录可能被系统清理等外部因素清掉（已发生两次）；
+        frozen 模式由 GUI 入口设置 PLAYWRIGHT_BROWSERS_PATH，不在此处理。
+        必须在 playwright driver 启动前设置环境变量才生效。
+        """
+        if getattr(sys, "frozen", False) or os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+            return
+
+        local = Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
+        missing = [
+            rev for rev in BrowserManager._BROWSER_REVISIONS
+            if not (local / rev).exists()
+        ]
+        if not missing:
+            return
+
+        project_browsers = Path(__file__).resolve().parent / "browsers"
+        if all((project_browsers / rev).exists() for rev in missing):
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(project_browsers)
+            log_console(
+                f"全局浏览器缺失 {missing}，已回退项目内置: {project_browsers}", "浏览器"
+            )
+        else:
+            log_error(
+                "浏览器缺失",
+                f"全局 {missing} 不存在且项目 browsers/ 不完整，"
+                "请运行 playwright install chromium 或从 dist 复制",
+            )
+
     async def start(self) -> None:
         """启动 Chromium 浏览器并创建上下文。
 
         创建浏览器实例时配置视口大小为 1920x1080，设置下载路径，
         并将默认超时设为 30000ms。
         """
+        self._ensure_browsers_available()
         log_operation("启动浏览器", f"headless={self.headless}")
         try:
             self._playwright = await async_playwright().start()
@@ -68,6 +106,9 @@ class BrowserManager:
             self._context.set_default_timeout(self._default_timeout)
             self._page = await self._context.new_page()
             log_operation("浏览器启动成功")
+            log_debug("浏览器启动完成",
+                      f"headless={self.headless}, args={launch_args}, "
+                      f"默认超时={self._default_timeout}ms")
         except Exception as e:
             log_error("启动浏览器", e)
             await self.close()
@@ -84,6 +125,7 @@ class BrowserManager:
         """
         if self._page is None or self._page.is_closed():
             raise RuntimeError("浏览器尚未启动或页面已关闭，请先调用 start()")
+        log_debug("获取页面", f"URL={str(self._page.url)[:120]}, frames={len(self._page.frames)}")
         return self._page
 
     async def new_page(self) -> Page:

@@ -1,6 +1,7 @@
 """状态追踪模块 - 跟踪每条记录的打印、附件下载、合并等处理状态，支持断点续跑。"""
 
 import json
+import os
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 
@@ -175,25 +176,33 @@ class StatusTracker:
         )
 
     def get_pending_records(self) -> list[RecordStatus]:
-        """获取所有待处理或处理失败的记录。
+        """获取所有待处理、部分完成或处理失败的记录。
 
         Returns:
-            overall_status 为 pending 或 failed 的记录列表。
+            overall_status 为 pending / failed / partial 的记录列表。
+            partial（部分组件完成、部分失败或未完成）必须参与续跑重试，
+            否则这些记录会永远无法补齐。
         """
         return [
             s for s in self.statuses.values()
-            if s.overall_status in ("pending", "failed")
+            if s.overall_status in ("pending", "failed", "partial")
         ]
 
     def save_progress(self) -> None:
-        """将当前状态保存到 JSON 进度文件。"""
+        """将当前状态保存到 JSON 进度文件（原子写入）。
+
+        先写临时文件再 os.replace，避免进程中途崩溃留下半截
+        progress.json 导致整个断点续跑状态损坏。
+        """
         try:
             data = {
                 "started_at": self.started_at,
                 "statuses": {rid: asdict(s) for rid, s in self.statuses.items()},
             }
             OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-            self.progress_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_file = self.progress_file.with_name(self.progress_file.name + ".tmp")
+            tmp_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(str(tmp_file), str(self.progress_file))
         except Exception as e:
             log_error("保存进度文件异常", e)
 
@@ -343,6 +352,11 @@ class StatusTracker:
 
         if any(c == "in_progress" for c in components):
             return "processing"
+
+        # 部分组件已完成、其余仍 pending：整体为 partial（部分完成），
+        # 续跑时需要重试未完成组件，不能落入 pending 黑洞被整体跳过
+        if any(c == "completed" for c in components):
+            return "partial"
 
         # 全部 pending
         return "pending"

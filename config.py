@@ -14,18 +14,25 @@ else:
     _EXE_DIR = Path(__file__).resolve().parent
     _DATA_DIR = _EXE_DIR
 
-# 从 EXE 所在目录加载 .env
+# 从 EXE 所在目录加载 .env（唯一凭据来源）
 _env_path = _EXE_DIR / ".env"
 if _env_path.exists():
     load_dotenv(_env_path, override=True)
 
-# 尝试从当前工作目录加载（如果不同）
-_cwd_env = Path.cwd() / ".env"
-if _cwd_env.exists() and _cwd_env.resolve() != _env_path.resolve():
-    load_dotenv(_cwd_env, override=True)
+# 注：历史上还会从 CWD 二次加载 .env 且 override=True——在非预期工作
+# 目录启动时会静默覆盖凭据/地址（安全隐患），已移除。如需多环境配置，
+# 请显式设置 ENV_FILE 环境变量指向目标 .env。
+_env_override = os.getenv("ENV_FILE", "").strip()
+if _env_override:
+    _alt = Path(_env_override)
+    if _alt.exists() and _alt.resolve() != _env_path.resolve():
+        load_dotenv(_alt, override=True)
 
 BASE_DIR = _EXE_DIR
 DATA_DIR = _DATA_DIR
+
+# --- 程序版本（GUI 标题栏显示；与 SPEC.md / 当前进度.md 的版本号保持同步）---
+APP_VERSION = "v3.9"
 
 # --- 门户与 FSSC 地址（必须在 .env 中配置实际域名） ---
 PORTAL_URL = os.getenv("PORTAL_URL", "")

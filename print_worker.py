@@ -13,7 +13,7 @@ from config import PDF_PRINTER
 from logger import log_operation, log_error, log_audit
 from page_utils import safe_click, recover_from_error
 from print_detail import DetailPageHandler
-from selectors import SELECTORS
+from ui_selectors import SELECTORS
 
 
 @dataclass

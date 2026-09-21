@@ -7,7 +7,7 @@ from playwright.async_api import Page, Download
 
 import config
 from logger import log_operation, log_error
-from selectors import SELECTORS
+from ui_selectors import SELECTORS
 
 
 async def wait_for_element(

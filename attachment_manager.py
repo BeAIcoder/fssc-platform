@@ -14,6 +14,7 @@ from config import DOWNLOAD_TIMEOUT_MS
 import config
 from logger import log_operation, log_error, log_audit
 from page_utils import wait_for_download, SELECTORS
+from utils.ledger_utils import safe_filename
 
 
 @dataclass
@@ -113,6 +114,9 @@ class AttachmentManager:
                 suggested = download.suggested_filename or attachment.name
                 if not Path(suggested).suffix:
                     suggested += self._guess_extension(attachment.url or "")
+                # suggested/name 均为服务端可控数据：只取文件名部分并消毒，
+                # 防路径穿越（不依赖 Chromium 剥离目录成分的行为）
+                suggested = safe_filename(Path(suggested).name, max_len=200)
                 dest = save_path / suggested
 
                 await download.save_as(str(dest))
@@ -210,10 +214,20 @@ class AttachmentManager:
                     log_operation("下载附件", f"{idx + 1}/{len(links)}: {file_name}")
 
                     try:
-                        response = await page.request.get(url)
+                        # 显式超时：playwright API 请求默认无限等待，服务端挂起会卡死整条下载链
+                        response = await page.request.get(url, timeout=DOWNLOAD_TIMEOUT_MS)
                         if response.ok:
                             content = await response.body()
                             dest = download_dir / file_name
+                            # 同名防覆盖：已有文件时追加序号（与 batch_export_v5 一致）
+                            if dest.exists():
+                                base = dest.with_suffix("")
+                                ext = dest.suffix
+                                counter = 1
+                                while dest.exists():
+                                    dest = Path(f"{base}_{counter}{ext}")
+                                    counter += 1
+                                log_operation("下载附件", f"同名附件已重命名: {file_name} → {dest.name}")
                             dest.write_bytes(content)
                             info.download_path = str(dest)
                             info.is_success = True

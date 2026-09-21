@@ -20,7 +20,7 @@ from browser_manager import BrowserManager
 import config
 from logger import log_operation, log_error, log_audit
 from page_utils import safe_click
-from selectors import SELECTORS
+from ui_selectors import SELECTORS
 
 # 兼容直接引用
 DATE_START = config.DATE_START
@@ -117,12 +117,46 @@ class DataFilter:
         Returns:
             是否成功设置日期范围。
         """
+        return await self._set_date_fields("actual", date_start, date_end)
+
+    async def set_apply_date_range(self, date_start: str, date_end: str = "") -> bool:
+        """设置"申请日期"（applyDate）的日期范围筛选。
+
+        付款池记录在未实际支付前"实际支付日期"为空，按实际支付日期筛选会漏掉在池记录；
+        因此按"申请日期"筛选可准确定位自某日起进入付款池的记录。
+
+        Args:
+            date_start: 起始日期，格式 YYYY-MM-DD。
+            date_end: 结束日期，格式 YYYY-MM-DD。空字符串表示不设置截止日期。
+
+        Returns:
+            是否成功设置申请日期范围。
+        """
+        return await self._set_date_fields("apply", date_start, date_end)
+
+    async def _set_date_fields(self, kind: str, date_start: str, date_end: str = "") -> bool:
+        """内部通用：设置起始/截止日期输入框。
+
+        Args:
+            kind: "actual" 表示实际支付日期，或 "apply" 表示申请日期。
+            date_start: 起始日期。
+            date_end: 结束日期，空串表示清空。
+
+        Returns:
+            是否成功。
+        """
         log_operation("设置日期范围", f"{date_start} ~ {date_end or '(无截止)'}")
         try:
             page = await self._get_iframe_content()
 
-            start_selectors = SELECTORS["FILTER"]["date_from"]
-            end_selectors = SELECTORS["FILTER"]["date_to"]
+            if kind == "apply":
+                start_selectors = SELECTORS["FILTER"]["apply_date_from"]
+                end_selectors = SELECTORS["FILTER"]["apply_date_to"]
+                label = "申请日期"
+            else:
+                start_selectors = SELECTORS["FILTER"]["date_from"]
+                end_selectors = SELECTORS["FILTER"]["date_to"]
+                label = "实际支付日期"
 
             start_filled = False
             end_filled = False
@@ -157,10 +191,10 @@ class DataFilter:
 
             # 起始日期必须填写成功；截止日期仅在提供非空值时要求填写成功
             if start_filled and (not date_end or end_filled):
-                log_audit("设置日期范围", f"{date_start}~{date_end or '(无截止)'}", "成功")
+                log_audit("设置日期范围", f"{label} {date_start}~{date_end or '(无截止)'}", "成功")
                 return True
 
-            log_error("设置日期范围", "未能填写实际支付日期起止")
+            log_error("设置日期范围", f"未能填写{label}起止")
             await self._bm.take_screenshot("date_range_failed")
             return False
 
@@ -392,6 +426,22 @@ class DataFilter:
                     clicked = True
                     log_operation("点击重置按钮", f"选择器: {selector}")
                     break
+
+            if not clicked:
+                # JS 兜底：实测出现过按钮存在于 DOM 但被隐藏（detail 视图
+                # 遮挡/弹窗残留，locator resolved to hidden）导致所有选择器
+                # 超时。按钮 onclick="resetSearch()"，直接调用页面函数即可，
+                # 不依赖可见性。
+                try:
+                    called = await page.evaluate(
+                        "() => { if (typeof resetSearch === 'function') {"
+                        " resetSearch(); return true; } return false; }"
+                    )
+                    if called:
+                        clicked = True
+                        log_operation("点击重置按钮", "JS resetSearch() 兜底")
+                except Exception as e:
+                    log_error("重置筛选JS兜底异常", e)
 
             if not clicked:
                 log_error("重置筛选", "未找到重置按钮")

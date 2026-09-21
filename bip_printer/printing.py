@@ -473,7 +473,8 @@ class BIPPrintingMixin:
                     # 预览页面可能已经加载了PDF，尝试从URL获取
                     preview_url = preview_page.url or ""
                     if "getPdfContent" in preview_url or "getPreview" in preview_url:
-                        resp = await preview_page.request.get(preview_url)
+                        # 显式超时：playwright API 请求默认无限等待，防止 BIP 挂起卡死打印流程
+                        resp = await preview_page.request.get(preview_url, timeout=config.DOWNLOAD_TIMEOUT_MS)
                         if resp.ok:
                             body = await resp.body()
                             if len(body) > 500:
@@ -489,7 +490,7 @@ class BIPPrintingMixin:
                         for fr in preview_page.frames:
                             fr_url = fr.url or ""
                             if "getPdfContent" in fr_url or "pdf" in fr_url.lower():
-                                resp = await preview_page.request.get(fr_url)
+                                resp = await preview_page.request.get(fr_url, timeout=config.DOWNLOAD_TIMEOUT_MS)
                                 if resp.ok:
                                     body = await resp.body()
                                     if len(body) > 500:

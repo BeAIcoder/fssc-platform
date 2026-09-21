@@ -10,7 +10,7 @@ from bip_printer.utils import (
     extract_number as _extract_number,
     log as _log,
 )
-from utils.pdf_utils import extract_text_from_page
+from utils.pdf_utils import extract_text_from_page, open_pdf
 from logger import log_error
 
 
@@ -273,7 +273,7 @@ def extract_target_page(
 
             # 从匹配页面提取实际值（用于返回）
             try:
-                verify_doc = _fitz.open(str(save_path))
+                verify_doc = open_pdf(save_path)
                 all_text = ""
                 for pi in range(verify_doc.page_count):
                     all_text += extract_text_from_page(verify_doc, pi) + "\n"

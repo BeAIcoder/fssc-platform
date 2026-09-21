@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from ledger_export import COMPANY_CODE_MAP, get_project_name
 from logger import log_operation, log_error, log_audit
 from page_utils import recover_from_error
+from utils.ledger_utils import resolve_under
 import config
 from print_detail import DetailPageHandler
 
@@ -77,7 +78,8 @@ def build_record_save_dir(
     """
     project_dir = get_project_dir_name(company_code)
     fee_category_dir = get_fee_category_dir_name(business_source)
-    return str(Path(save_root) / project_dir / fee_category_dir / document_no)
+    # document_no 为服务端数据，resolve_under 清洗并校验不逃逸 save_root
+    return str(resolve_under(save_root, project_dir, fee_category_dir, document_no))
 
 
 class WorkerAgent:

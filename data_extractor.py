@@ -12,8 +12,8 @@ import re
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
 
 from browser_manager import BrowserManager
-from logger import log_operation, log_error, log_audit
-from selectors import SELECTORS
+from logger import log_operation, log_error, log_audit, log_debug
+from ui_selectors import SELECTORS
 import config
 
 
@@ -254,6 +254,10 @@ class DataExtractor:
                     # 过滤空记录和无单据编号的行（如汇总行、占位行）
                     if record and record.get("document_no"):
                         records.append(record)
+                        log_debug("行解析",
+                                  f"第{i + 1}行 doc={record.get('document_no')}, "
+                                  f"code={record.get('company_code')}, "
+                                  f"amount={record.get('applied_payment_amount')}")
                     elif record:
                         log_operation("提取当前页记录", f"跳过空记录行 {i + 1}")
                 except Exception as e:

@@ -13,7 +13,7 @@ import logging as _logging
 import re
 from pathlib import Path
 from typing import List
-from utils.pdf_utils import extract_text_from_page
+from utils.pdf_utils import extract_text_from_page, open_pdf
 
 from bip_printer.models import VoucherRecord, BOOK_SHORT_MAP
 

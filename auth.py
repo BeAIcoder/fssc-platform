@@ -15,9 +15,9 @@ from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
 
 from browser_manager import BrowserManager
 import config
-from logger import log_operation, log_error, log_audit
+from logger import log_operation, log_error, log_audit, log_debug
 from page_utils import safe_click, wait_for_element
-from selectors import SELECTORS
+from ui_selectors import SELECTORS
 
 # 兼容直接引用
 PORTAL_URL = config.PORTAL_URL
@@ -29,13 +29,27 @@ PASSWORD = config.PASSWORD
 class AuthManager:
     """管理财务共享平台的登录认证。"""
 
-    def __init__(self, browser_manager: BrowserManager) -> None:
+    def __init__(
+        self,
+        browser_manager: BrowserManager,
+        username: str | None = None,
+        password: str | None = None,
+        captcha_handler=None,
+    ) -> None:
         """初始化认证管理器。
 
         Args:
             browser_manager: 浏览器管理器实例。
+            username: 登录用户名，为 None 时使用 config.USERNAME（.env）。
+            password: 登录密码，为 None 时使用 config.PASSWORD（.env）。
+            captcha_handler: 验证码处理回调，签名 `(image_bytes: bytes) -> str | None`，
+                接收验证码图片字节、返回用户输入的验证码（None 表示放弃/刷新）。
+                为 None 时使用 ddddocr 自动识别（CLI 默认行为）。
         """
         self._bm = browser_manager
+        self._username = username if username is not None else USERNAME
+        self._password = password if password is not None else PASSWORD
+        self._captcha_handler = captcha_handler
 
     async def login(self, max_retries: int = 3) -> bool:
         """执行自动登录流程，支持验证码错误时重试。
@@ -206,16 +220,16 @@ class AuthManager:
                 return True
 
             # 填写用户名
-            if not await self._robust_fill(page, SELECTORS["AUTH"]["fssc_username"][0], USERNAME):
+            if not await self._robust_fill(page, SELECTORS["AUTH"]["fssc_username"][0], self._username):
                 log_error("登录财务共享平台", "用户名填写失败")
                 return False
-            log_operation("FSSC用户名", "已填写" if USERNAME else "未填写")
+            log_operation("FSSC用户名", "已填写" if self._username else "未填写")
 
             # 填写密码（FSSC 使用 input#password1 作为可见密码输入框）
-            if not await self._robust_fill(page, SELECTORS["AUTH"]["fssc_password"][0], PASSWORD):
+            if not await self._robust_fill(page, SELECTORS["AUTH"]["fssc_password"][0], self._password):
                 log_error("登录财务共享平台", "密码填写失败")
                 return False
-            log_operation("FSSC密码", "已填写" if PASSWORD else "未填写")
+            log_operation("FSSC密码", "已填写" if self._password else "未填写")
 
             # 点击登录按钮，JS 会自动将密码转为 md5 并提交
             if not await safe_click(page, SELECTORS["AUTH"]["fssc_login_button"][0]):
@@ -273,7 +287,7 @@ class AuthManager:
             是否成功填写。
         """
         for selector in SELECTORS["AUTH"]["fill_username"]:
-            if await self._robust_fill(page, selector, USERNAME):
+            if await self._robust_fill(page, selector, self._username):
                 log_operation("用户名填写成功", f"选择器: {selector}")
                 return True
 
@@ -290,7 +304,7 @@ class AuthManager:
             是否成功填写。
         """
         for selector in SELECTORS["AUTH"]["fill_password"]:
-            if await self._robust_fill(page, selector, PASSWORD):
+            if await self._robust_fill(page, selector, self._password):
                 log_operation("密码填写成功", f"选择器: {selector}")
                 return True
 
@@ -398,7 +412,7 @@ class AuthManager:
                     }
                     return { username: usernameEl ? usernameEl.value : null, password: passwordEl ? passwordEl.value : null };
                 }""",
-                {"username": USERNAME, "password": PASSWORD},
+                {"username": self._username, "password": self._password},
             )
             await asyncio.sleep(config.UI_CLICK_WAIT)
             log_operation("直接设置凭据", "凭据已设置")
@@ -602,12 +616,15 @@ class AuthManager:
         return True
 
     async def _fill_captcha_if_present(self, page: Page) -> bool:
-        """如果页面存在验证码输入框，尝试自动识别并填写。
+        """如果页面存在验证码输入框，填写验证码。
 
-        使用 ddddocr 识别验证码图片，优先通过页面请求直接获取验证码原图，
-        并对图片进行二值化预处理以去除干扰线。
+        有 captcha_handler（GUI 手动输入）时：
+          获取验证码原图 → 调用回调，等待用户输入 → 填写。
+        无 handler（CLI）时：
+          使用 ddddocr 自动识别验证码图片，优先通过页面请求直接获取验证码原图，
+          并对图片进行二值化预处理以去除干扰线。
 
-        流程：检测验证码 → 获取图片 → OCR 识别 → 填写输入框。
+        流程：检测验证码 → 获取图片 → OCR/用户输入 → 填写输入框。
         任一环节失败即返回 False，无验证码时返回 False。
 
         Args:
@@ -624,6 +641,17 @@ class AuthManager:
             image_bytes = await self._fetch_captcha_image(page, img_src)
             if not image_bytes:
                 return False
+
+            if self._captcha_handler is not None:
+                # GUI 手动输入：回调在界面线程弹出验证码窗口并等待输入
+                try:
+                    best_code = await asyncio.to_thread(self._captcha_handler, image_bytes)
+                except Exception as e:
+                    log_error("验证码手动输入异常", e)
+                    return False
+                if not best_code:
+                    return False
+                return await self._fill_captcha_input(page, best_code)
 
             best_code = await self._ocr_captcha(image_bytes)
             if not best_code:
@@ -761,27 +789,34 @@ class AuthManager:
             pass
 
         # 检查是否还在登录页
-        for _ in range(10):
+        for attempt_i in range(10):
             current_url = page.url
             if "login" not in current_url.lower():
                 log_operation("登录成功判断", "URL 已离开登录页面")
+                log_debug("登录判定", f"第{attempt_i + 1}轮 URL 离开登录页: {current_url[:100]}")
                 return True, ""
 
             # 检查错误提示
             error_text = await self._get_login_error_text(page)
             if error_text:
+                log_debug("登录判定", f"第{attempt_i + 1}轮 检测到错误提示: {error_text[:100]}")
                 return False, error_text
 
             # 检查是否出现登录成功标识
             if await self._has_success_indicator(page):
+                log_debug("登录判定", f"第{attempt_i + 1}轮 检测到成功标识")
                 return True, ""
 
+            log_debug("登录判定",
+                      f"第{attempt_i + 1}轮 未离开登录页，URL={current_url[:100]}")
             await asyncio.sleep(config.UI_SHORT_WAIT)
 
         # 最后检查一次 URL
         if "login" not in page.url.lower():
+            log_debug("登录判定", f"末轮 URL 离开登录页: {page.url[:100]}")
             return True, ""
 
+        log_debug("登录判定", "10 轮均未检测到成功，判定超时")
         return False, "登录超时，未检测到成功标识"
 
     async def _get_login_error_text(self, page: Page) -> str:
