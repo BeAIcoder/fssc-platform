@@ -509,7 +509,7 @@ class TestMergePaymentWithReceipt:
         result = rm.merge_payment_with_receipt(entry, oc, out_dir, tmp_path / "tmp")
         assert result is not None and result.exists()
         # 文件名含标题与金额，便于人工核对
-        assert result.name == "DOC020_某公司关于办公用品付款申请_100.00元_付款单+回单.pdf"
+        assert result.name == "DOC020_某公司关于办公用品的付款申请_100.00元_付款单+回单.pdf"
 
         # 合并后应含 2 页（付款单 + 回单）
         import fitz

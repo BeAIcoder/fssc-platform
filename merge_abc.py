@@ -766,8 +766,9 @@ class ABCMerger:
                     finally:
                         d.close()
                     if text.strip() and hashlib.sha256(text.encode()).hexdigest() in pay_hashes:
-                        # 只去重首页内容完全相同的(单页print_的payment+approval是同一文件→保留)
-                            keep = False
+                        # 首页文本与PAYMENT完全相同的APPROVAL判为重复去除；
+                        # 单页print_同一文件场景由下方恢复块补回，审批不丢失
+                        keep = False
                 except Exception as e: log_error("计算APPROVAL哈希(最终去重)", e)
                 if keep:
                     deduped_app.append(af)

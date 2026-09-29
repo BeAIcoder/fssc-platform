@@ -3,10 +3,8 @@
 from pathlib import Path
 
 import fitz
-import pytest
 
 from utils.pdf_utils import merge_pdfs, _get_image_dimensions, _insert_image_as_pdf
-from pdf_merger import PDFMerger
 
 
 def _create_image(path: Path, width: int, height: int, color=(200, 60, 60)) -> None:
@@ -121,39 +119,5 @@ class TestMergePdfsOrientation:
             assert rects
             # 图片宽度 ≥ 页面宽度的 85%（边距 30pt × 2 ≈ 7% 余量）
             assert rects[0].width >= 842 * 0.85
-        finally:
-            doc.close()
-
-
-class TestPDFMergerImageToPdf:
-    """pdf_merger._image_to_pdf（reportlab 路径）"""
-
-    def test_landscape_reportlab(self, tmp_path):
-        pytest.importorskip("reportlab")
-        img = tmp_path / "land.jpg"
-        _create_image(img, 2000, 1000)
-        merger = PDFMerger()
-        pdf_path = merger._image_to_pdf(str(img))
-        assert pdf_path is not None
-
-        doc = fitz.open(pdf_path)
-        try:
-            rect = doc[0].rect
-            assert rect.width > rect.height  # 横版页面
-        finally:
-            doc.close()
-
-    def test_portrait_reportlab(self, tmp_path):
-        pytest.importorskip("reportlab")
-        img = tmp_path / "port.jpg"
-        _create_image(img, 1000, 2000)
-        merger = PDFMerger()
-        pdf_path = merger._image_to_pdf(str(img))
-        assert pdf_path is not None
-
-        doc = fitz.open(pdf_path)
-        try:
-            rect = doc[0].rect
-            assert rect.height > rect.width  # 竖版页面
         finally:
             doc.close()

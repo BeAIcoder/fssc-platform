@@ -295,12 +295,13 @@ class TestSnapClipBounds:
         pdf = tmp_path / "two_receipts.pdf"
         doc = fitz.open()
         page = doc.new_page()
-        page.insert_text((40, 30), "收付款业务回单")        # 第一张标题
-        page.insert_text((40, 55), "付款人名称: 甲公司")
-        page.insert_text((40, 80), "小写: 100.00")
-        page.insert_text((40, 105), "温馨提示：请勿重复记账。")
-        page.insert_text((40, 215), "收付款业务回单")       # 第二张标题
-        page.insert_text((40, 240), "付款人名称: 乙公司")
+        # 中文必须指定 CJK 字体：默认 helv 不含 CJK 字形，写入即变成 '?'
+        page.insert_text((40, 30), "收付款业务回单", fontname="china-s")        # 第一张标题
+        page.insert_text((40, 55), "付款人名称: 甲公司", fontname="china-s")
+        page.insert_text((40, 80), "小写: 100.00", fontname="china-s")
+        page.insert_text((40, 105), "温馨提示：请勿重复记账。", fontname="china-s")
+        page.insert_text((40, 215), "收付款业务回单", fontname="china-s")       # 第二张标题
+        page.insert_text((40, 240), "付款人名称: 乙公司", fontname="china-s")
         doc.save(str(pdf))
         doc.close()
         return pdf

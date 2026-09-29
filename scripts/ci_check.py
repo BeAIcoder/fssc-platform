@@ -29,6 +29,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+# 输出含 ✓/✗ 符号与中文，GBK 控制台（Windows 默认 cp936）会 UnicodeEncodeError
+if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 
 # ── 配置：真相源与已知历史文档 ──
 TRUTH_SOURCE = "当前进度.md"

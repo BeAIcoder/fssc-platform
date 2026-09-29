@@ -33,6 +33,7 @@
 | 14 | **下载记录回单匹配** | `receipt_matcher.py`：下载报告.json vs 银行回单 PDF（ReceiptCutter 自动切分），要求**金额一致（≤0.01元）+ 付款人身份一致**（**账号优先**：完整一致；尾8位兜底仅限两侧长度不同的截断/补零场景，等长不同串一律判不同账户（v3.8 收紧防尾号碰撞串户）；可解决项目户名别名；账号缺失回退户名归一化互相包含）；**跨文件按回单号去重**（银行多份导出同批交易）；**薪酬付款单分组求和**（类别+批次分组，组总额与回单匹配，组内任一账号/户名一致即通过）；发票补录单标记无需匹配；**内部划转一收一付消歧**（镜像回单按付款账号+收款账号+金额归并，账号归属校验）；回单占用管理防串用；输出红黄绿分级 xlsx 报告（含账号比对列+备注列）+ 命中回单切片；GUI 内置「银行回单匹配」面板；**「匹配+合并」**：一致记录的回单切片与付款单 PDF 按付款单号合并（付款单在前回单附后，发票补录单不合并）；旧版报告兼容（金额从文件名兜底 + 金额唯一命中降级）；8 月实测：49 条一致 33 + 无需匹配 16 = 全部闭环（需复核 0） |
 | 15 | **凭据加密** | `.env` 敏感字段（USERNAME/PASSWORD/BIP_USERNAME/BIP_PASSWORD）Fernet 加密为 `ENC:<token>`，密钥 `.secret.key` 随交付物携带（不绑机器），运行时透明解密（`encrypt_credentials.py` 一键加密） |
 | 16 | **发票补录单下载** | `invoice_supplement.py`（v3.7）：独立菜单「发票补录→发票补录单查询」筛**单据状态=审批通过**，`viewDocDetail("AP08", id)` 打开详情，审批表+附件合并；单据编号前缀=公司代码自动映射项目（支持白名单/账号权限全量两种模式）；日期范围按**制单日期**过滤（字段自适应识别）；实测 17 条审批通过、3 条端到端通过 |
+| 17 | **业主租金台账及付款单审批** | 分支 `feature/owner-rent-ledger`：`owner_rent_ledger.py` 内核 + `owner_rent_gui.py` tkinter GUI（「业主租金台账及付款单审批工具」）。付款池会计按业务来源逐项查询，**实际支付日期 2018-01-01 起至今**，本地按**付款对象名称包含收款方关键词**（默认「某业主」）筛出「已审批完且已付款」记录（实际支付日期非空、非作废/驳回）；逐条产出**付款流程审批单合订件**（对齐主流程合同付款单链路：`common_print_approval_history` 打印审批表【等待审批日志表格渲染后再出 PDF】+ 下载详情页附件（发票/合同/补充协议）→ 页指纹去重+发票内容去重 → 「审批表→发票→其他附件→立项合同」排序合并，原子写）并从正文解析**付款费用归属周期**（多标签正则+显式期间兜底，解析不到记「未识别」）；审批日志条数/附件数写入台账报告（平台 `getCommentsById` 对部分历史单据无审批历史，空表头属平台真实数据）；产出 Excel 台账（归属周期列、按实际支付日期排序、合计）+ 审批单合订 PDF（按日期排序、每单一书签、封面统计）+ 台账报告.json。复用 auth/navigator/filter/data_extractor/batch_export_v5/utils 全套内核；默认凭据取自 .env（GUI 预填可改）；打包 `OwnerRentTool.spec` + `scripts/build_owner_rent_tool.py` |
 
 ---
 
@@ -62,6 +63,9 @@
 | `fix_vouchers_and_receipts.py` | 补凭证+回单去重，为项目合并PDF补入BIP凭证页+回单去重+中行筛选 |
 | `verify_abc.py` | 一对一核实，逐条验证合并PDF的金额/收款人/页面顺序 |
 | `download_payments.py` | 付款单+审批附件下载（按 项目-标题 组织，每条一个PDF，不含银行回单） |
+| `owner_rent_ledger.py` | 业主租金台账内核：付款池会计按收款方/实际支付日期筛选已付款记录 → 付款流程审批单 → 付款费用归属周期解析 → 台账 xlsx + 审批单合订 PDF（分支 feature/owner-rent-ledger） |
+| `owner_rent_gui.py` | 业主租金台账 GUI（tkinter 全中文：凭据取自 .env / 某业主 / 2018-01-01 起） |
+| `OwnerRentTool.spec` | 业主租金台账工具 PyInstaller 单文件打包配置 |
 | `download_tool_gui.py` | 泛用 GUI 下载工具（tkinter 全中文，手动凭据/项目/单据/日期/路径/无头） |
 | `DownloadTool.spec` | GUI 工具 PyInstaller 单文件打包配置 |
 | `platform.toml` | 阶段配置（时序+参数），单文件控制全流程（含 download-payments 独立按需阶段） |
@@ -111,7 +115,7 @@
 | `ledger_reader.py` | 从 Excel 读取标准化 PaymentRecord |
 | `gen_combined_payment_ledger.py` | 合并台账生成器（全部5种业务来源） |
 | `receipt_cutter.py` | 从多笔回单 PDF 精准提取单笔回单 |
-| `receipt_extractor.py` | 回单裁切 GUI（桌面工具） |
+| `receipt_extractor_gui.py` | 回单裁切 GUI（桌面工具） |
 | `match_engine.py` | 5 维度加权评分引擎 |
 | `match_and_verify.py` | 全量匹配 → verified/unverified 分类 |
 | `receipt_matcher.py` | 下载报告回单匹配（金额+付款人身份【账号优先】一致，跨文件回单号去重，xlsx 分级报告） |

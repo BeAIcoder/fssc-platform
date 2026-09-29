@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 from secrets_manager import decrypt_value  # noqa: E402
 
 ENV = ROOT / ".env"
-BAK = ROOT / ".env.env.bak"
+BAK = ROOT / ".env.bak"
 KEYS = ["USERNAME", "PASSWORD", "BIP_USERNAME", "BIP_PASSWORD"]
 
 
@@ -40,7 +40,7 @@ for k in KEYS:
         failed = True
 
 if failed:
-    print("VERIFY FAILED - keeping .env.env.bak")
+    print("VERIFY FAILED - keeping .env.bak")
     sys.exit(1)
 
 BAK.unlink()

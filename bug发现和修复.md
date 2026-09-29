@@ -1,7 +1,78 @@
 # FSSC 财务自动化平台 — Bug 发现与修复记录
 
 > 持续记录各版本发现并修复的问题，方便回溯与回归验证。
-> 最新一轮：**v3.9（2026-09-20，回单匹配账号严格口径 + 详情页签残留 + 跳过记录标题，pytest 1230 passed）**。
+> 最新一轮：**2026-09-24（09-18 审查报告 P3 演进项清理：凭据备份命名+回验、密钥权限/DPAPI 加固、死代码清理、模块命名治理、5 个零测试模块补 272 项测试，pytest 1529 passed / 16 skipped / 0 failed）**。
+
+---
+
+## 2026-09-24 — P3 演进项清理（09-18 审查报告遗留项）
+
+`代码审查报告_2026-09-18.md` 的 P3×8 全部闭环。盘点时 a/b/e/f 四项（match_engine 死代码删除、
+bip_match_v2 非整数凭证号拒绝、fix_vouchers 除零保护、batch_export_v5 %PDF 魔数校验）在
+v3.8/v3.9 已修，本轮处理其余各项：
+
+| 项 | 内容 | 处理 |
+|----|------|------|
+| P3-2 备份命名 | `encrypt_credentials.py` 备份曾落为 `.env.env.bak`（with_suffix 误用） | 改为 `.env.bak`；新增加密后回读解密验证——失败从备份恢复并 exit 1，成功自动删除明文备份；`dev/verify_encrypt.py` 同步新备份名 |
+| P3-4+P3-1 密钥保护 | `.secret.key` 权限未收紧、失败静默 | `secrets_manager.harden_key_permissions()`：Windows icacls 仅属主只读 / POSIX chmod 600，失败告警不静默；新增可选 DPAPI 保护（`.secret.key.dpapi` 优先加载），`encrypt_credentials.py --harden/--dpapi/--no-dpapi` |
+| P3-8c 死代码 | `pdf_merger._append_pdf`/`_image_to_pdf` 生产无调用（merge 走 `utils.pdf_utils`），`_image_to_pdf` 有向源目录写 .pdf 副作用 | 连同 `__init__`/`_check_reportlab`/2 个 reportlab 测试类一并删除 |
+| P3-8d 矛盾注释 | `merge_abc.py` 最终去重块注释与逻辑相反、`keep=False` 缩进异常 | 只修注释+缩进，行为不变（单页 print_ 同一文件场景由下方恢复块兜底） |
+| P3-5 命名治理 | 中文模块名迫使 importlib 导入 | `核查报告.py`→`audit_report.py`、`receipt_extractor.py`→`receipt_extractor_gui.py`，测试文件同步改名并改普通 import；`batch_export_v5`/`bip_match_v2`/`bip_print_final` 版本后缀被 platform.toml 阶段注册表引用，**记为已知偏离不动**（留待分包时一次性去版本化） |
+| P3-6 零测试模块 | download_tool_gui/print_worker/bip_export_vouchers/main/encrypt_credentials 无测试 | 补 **272** 项纯逻辑单测（66/89/48/25/44）；`.gitignore` 加 `!tests/test_*_credentials.py` 解除对测试文件的误伤 |
+| P3-7 上帝文件 | 审查建议拆 bip_printer 三个 900+ 文件 | **评估后不硬拆**：bip_printer 已是 10 模块 mixin 分包（printing 已拆出 batch/extract/layout），剩余大文件均为单一内聚 mixin；内部工具+单维护者+1529 项测试网兜底，机械拆分收益<回归风险。`owner_rent_ledger.py`（1373 行）属在研分支，不在本轮范围 |
+
+### 补测试过程中新发现（仅记录，转 P4 候选）
+
+- `print_worker.py`：正则兜底 `流水号[：:]\s*(\S+)` 对同行无空格文本会吃到后缀；`get_process_title` 换行折叠产生连续空格进文件名；`record.get("document_no")` 值为 None 时不回退 serial_no
+- `bip_export_vouchers.py`：`_fetch_vouchers_via_api` 浅拷贝污染捕获的请求体且 pageSize 字符串/int 不一致；API null 字段写成 `"None"` 字符串；空数据导出产空 Sheet 文件；文件名秒级精度同秒可覆盖
+- `download_tool_gui.py`：`_poll_queue` 仅捕 `queue.Empty`，处理器抛其他异常会永久停轮询
+- `encrypt_credentials.py`：`check_status()` 每个 key 重读一次 .env（无害但浪费）
+
+### 验证
+
+pytest **1529 passed / 16 skipped / 0 failed**（1545 项）；`scripts/ci_check.py` PASS
+（2 项 warn 不阻塞：文档 passed 数与收集数口径差异、2 个历史文档未标「历史存档」）。
+
+---
+
+## 2026-09-24 — 3 个历史失败测试定位与修复
+
+**发现**：全量 pytest 实测 1256 passed / 3 failed / 16 skipped（共 1275 项），与文档记录的
+「1241 passed, 16 skipped」不符。在 HEAD 干净 worktree 复跑确认 **3 个失败从 09-21 提交起即存在**，
+非业主租金台账分支改动引入；「1241」对不上任何真实状态，系记录失准。
+
+### ① receipt_file_stem 空标题回退死分支（真实代码 bug，2 个测试暴露）
+
+- **现象**：`TestMergePaymentWithReceipt::test_fallback_lookup_by_document_no` 期望标题+来源
+  均空时回退旧格式 `DOC023_100.00元_付款单+回单.pdf`，实际产出 `DOC023___100.00元_付款单+回单.pdf`
+- **根因**：`utils.ledger_utils.safe_filename("")` 的契约是**不返回空串**（空名返回 `"_"`），
+  `receipt_file_stem` 在 `safe_filename()` 之后判 `if not title` 永不成立，回退分支成死代码
+- **修复**：`receipt_matcher.py` —— 判空前移到 `safe_filename` 调用之前（标题与来源均为空
+  时直接返回 `{编号}_{金额}元`），并注明 safe_filename 的空名契约
+- **影响面**：仅标题与业务来源都缺失的记录（生产记录总有来源），此前会产出三下划线文件名
+
+### ② 命名断言错别字（测试自身缺陷）
+
+- `test_merge_creates_named_file` 期望 `…办公用品付款申请…`，而构造的标题是「某公司关于办公用品**的**
+  付款申请」——断言少一个「的」字；代码产出正确。修正断言期望值
+
+### ③ 切片端到端用例中文提取为「?」（测试构造缺陷）
+
+- **现象**：`TestSnapClipBounds::test_cut_pdf_excludes_next_receipt_text` 构造一页两笔回单后按
+  中文标题定位行高，断言应有 2 处命中，实际 0 处
+- **根因**：测试 helper 用 `page.insert_text` 默认字体（helv，仅拉丁字形）写入中文，
+  提取出来每个汉字都变成 `?`——行坐标结构正常（同类其他用例只断言坐标所以能过），
+  但文本内容已丢失
+- **修复**：`tests/test_receipt_cutter.py::_page_with_two_receipts` 全部 insert_text 改用
+  `fontname="china-s"`（PyMuPDF 内置 CJK 字体），并注释说明原因
+
+### 验证
+
+- 相关 2 个测试类 8 用例通过；全量 pytest **1259 passed, 16 skipped, 0 failed**（59s）
+- 顺带更正文档：`使用说明.md` / `当前进度.md` 的 v3.9 命名规则描述原写
+  「`{编号}_{标题}_{收款方}_{金额}元`（标题即来源名时补收款方）」——**代码从未实现收款方段**
+  （`receipt_file_stem` 自 7476a4e 引入起就是 `{编号}_{标题}_{金额}元`，文档示例文件名实为
+  下载链路命名口径），已改为与实现一致
 
 ---
 
@@ -447,4 +518,4 @@ v3.6 变更**未提交**（用户确认暂不提交）。41 个文件保留在�
 
 ---
 
-*记录维护：v3.6（2026-08-20）*
+*记录维护：2026-09-24（P3 演进项清理，09-18 审查报告 P3×8 全部闭环）*

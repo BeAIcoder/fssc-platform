@@ -1,4 +1,4 @@
-# receipt_extractor 单元测试 — 聚焦 _parse_amounts 纯函数
+# receipt_extractor_gui 单元测试 — 聚焦 _parse_amounts 纯函数
 
 import sys
 from pathlib import Path
@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from receipt_extractor import ReceiptExtractorGUI
+from receipt_extractor_gui import ReceiptExtractorGUI
 
 
 class TestParseAmounts:

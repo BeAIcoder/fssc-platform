@@ -2,40 +2,15 @@
 
 from pathlib import Path
 
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader
 
 from attachment_manager import MergeResult
 from logger import log_operation, log_error, log_audit
 from utils.pdf_utils import merge_pdfs as _merge_pdfs_util
 
-# 支持的图片扩展名
-_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif"}
-
-# 支持的文件扩展名（PDF + 图片）
-_SUPPORTED_EXTENSIONS = {".pdf"} | _IMAGE_EXTENSIONS
-
 
 class PDFMerger:
     """PDF 文件合并与验证工具，支持图片转 PDF 和批量处理。"""
-
-    def __init__(self) -> None:
-        """初始化 PDF 合并器。"""
-        self._reportlab_available = self._check_reportlab()
-
-    @staticmethod
-    def _check_reportlab() -> bool:
-        """检查 reportlab 是否可用。
-
-        Returns:
-            reportlab 是否已安装。
-        """
-        try:
-            import reportlab  # type: ignore[import-unused] — 检查是否安装
-            assert reportlab  # 确保引用，避免pyflakes误报
-
-            return True
-        except ImportError:
-            return False
 
     def merge_pdfs(self, file_paths: list[str], output_path: str) -> bool:
         """将多个文件合并为一个 PDF。
@@ -248,87 +223,6 @@ class PDFMerger:
         return results
 
     # ---- 内部辅助方法 ----
-
-    @staticmethod
-    def _append_pdf(writer: PdfWriter, pdf_path: str) -> bool:
-        """将单个 PDF 追加到 PdfWriter。
-
-        Args:
-            writer: PdfWriter 实例。
-            pdf_path: 待追加的 PDF 文件路径。
-
-        Returns:
-            追加是否成功。
-        """
-        reader = None
-        try:
-            reader = PdfReader(pdf_path)
-            for page in reader.pages:
-                writer.add_page(page)
-            return True
-        except Exception as e:
-            log_error(f"追加PDF失败 ({pdf_path})", e)
-            return False
-        finally:
-            if reader is not None:
-                reader.close()
-
-    def _image_to_pdf(self, image_path: str) -> str | None:
-        """将图片文件转换为 PDF。
-
-        优先使用 reportlab 进行转换；如果 reportlab 不可用则返回 None。
-
-        Args:
-            image_path: 图片文件路径。
-
-        Returns:
-            转换后的 PDF 文件路径，失败返回 None。
-        """
-        if not self._reportlab_available:
-            log_error(
-                "图片转PDF",
-                "reportlab 未安装，无法转换图片。请运行: pip install reportlab",
-            )
-            return None
-
-        try:
-            from reportlab.lib.pagesizes import A4, landscape
-            from reportlab.lib.utils import ImageReader
-            from reportlab.pdfgen import canvas
-
-            img_path = Path(image_path)
-            pdf_path = str(img_path.with_suffix(".pdf"))
-
-            # 读取图片尺寸
-            img_reader = ImageReader(image_path)
-            img_width, img_height = img_reader.getSize()
-
-            # 横版图片用横版A4页面，避免横排内容被压进竖版页面文字过小
-            page_width, page_height = landscape(A4) if img_width > img_height else A4
-            margin = 36  # 0.5 inch margin
-            available_w = page_width - 2 * margin
-            available_h = page_height - 2 * margin
-
-            scale = min(available_w / img_width, available_h / img_height)
-            draw_w = img_width * scale
-            draw_h = img_height * scale
-            x = (page_width - draw_w) / 2
-            y = (page_height - draw_h) / 2
-
-            c = canvas.Canvas(pdf_path, pagesize=(page_width, page_height))
-            c.drawImage(
-                ImageReader(image_path),
-                x, y,
-                draw_w, draw_h,
-            )
-            c.save()
-
-            log_operation("图片转PDF成功", f"{image_path} -> {pdf_path}")
-            return pdf_path
-
-        except Exception as e:
-            log_error(f"图片转PDF失败 ({image_path})", e)
-            return None
 
     @staticmethod
     def _sort_files_by_type(file_paths: list[str]) -> list[str]:

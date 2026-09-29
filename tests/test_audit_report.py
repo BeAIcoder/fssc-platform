@@ -1,4 +1,4 @@
-# 核查报告.py 的单元测试
+# audit_report.py 的单元测试
 # 覆盖核心纯函数：build_v2_summary / generate_final_report / load_v2_data
 
 import json
@@ -12,10 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-# 用 importlib 导入中文模块名
-import importlib
-
-_report_mod = importlib.import_module("核查报告")
+import audit_report as _report_mod
 
 
 # ---------------------------------------------------------------------------

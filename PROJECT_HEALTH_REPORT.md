@@ -195,10 +195,10 @@
 | test_secrets_manager.py | secrets_manager |
 | test_config.py | config |
 | test_ci_check.py | ci_check |
-| test_核查报告.py | 核查报告 |
+| test_audit_report.py | audit_report |
 | test_batch_export_v5.py | batch_export_v5 |
 | test_gen_combined_payment_ledger.py | gen_combined_payment_ledger |
-| test_receipt_extractor.py | receipt_extractor |
+| test_receipt_extractor_gui.py | receipt_extractor_gui |
 | ...（其余 25 个） | 覆盖 FSSC 核心模块 |
 
 ---

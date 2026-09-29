@@ -302,7 +302,7 @@ def generate_final_report(
         lines.append(f"⚠️ {amt_ng} 条匹配记录金额有差异（含税/分录结构等会计原因）。")
     lines.append("")
     lines.append("---")
-    lines.append(f"*报告由 `核查报告.py` 自动生成于 {now}*")
+    lines.append(f"*报告由 `audit_report.py` 自动生成于 {now}*")
 
     return "\n".join(lines)
 

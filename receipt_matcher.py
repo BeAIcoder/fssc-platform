@@ -813,9 +813,10 @@ def receipt_file_stem(entry: "PaymentEntry") -> str:
         title = ""  # 标题只是来源名（如「薪酬付款单」）时不含有效信息
     if not title:
         title = str(entry.business_source or "").strip()
-    title = safe_filename(title, max_len=60)
     if not title:
         return f"{no}_{entry.amount:.2f}元"
+    # safe_filename 契约不返回空串（空名返回 "_"），判空必须在调用之前
+    title = safe_filename(title, max_len=60)
     return f"{no}_{title}_{entry.amount:.2f}元"
 
 
