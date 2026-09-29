@@ -72,7 +72,7 @@ class TestAccountMatches:
 
     def test_last8_match(self):
         """银行导出可能截断，后 8 位一致视为同账户"""
-        assert rm.account_matches("90000000000000000001", "4503900000354")
+        assert rm.account_matches("90000000000000000001", "900000001")
 
     def test_mismatch(self):
         assert not rm.account_matches("900000067756", "900000578158")
@@ -82,7 +82,7 @@ class TestAccountMatches:
         assert not rm.account_matches("900000067756", "")
 
     def test_non_digit_stripped(self):
-        assert rm.account_matches("9000 0000 000001", "900000067756")
+        assert rm.account_matches("9000 0006 7756", "900000067756")
 
 
 class TestPayerIdentityMatches:
@@ -284,8 +284,8 @@ class TestSalaryGroupMatch:
 
     def test_account_group_key_last8(self):
         """分组键取末 8 位（与 account_matches 容差口径一致）"""
-        assert rm._account_group_key("90000000000000000001") == "00000354"
-        assert rm._account_group_key(" 900000045971 ") == "70445971"
+        assert rm._account_group_key("90000000000000000001") == "00000001"
+        assert rm._account_group_key(" 900000045971 ") == "00045971"
         assert rm._account_group_key("") == ""
         assert rm._account_group_key("123") == "123"
 
