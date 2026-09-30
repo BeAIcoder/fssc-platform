@@ -9,6 +9,8 @@
 !tests/test_*_credentials.py
 *.pem
 *.key
+# DPAPI 加密的系统密钥文件（.secret.key.dpapi，误提交即敞口）
+*.dpapi
 
 # 输出文件
 output/
