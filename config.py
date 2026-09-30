@@ -110,7 +110,13 @@ API_RETRY_BASE_DELAY = float(os.getenv("API_RETRY_BASE_DELAY", "1.0"))  # 重试
 API_BATCH_CONCURRENCY = int(os.getenv("API_BATCH_CONCURRENCY", "5"))  # 批量下载并发数
 
 # --- 对账 ---
-AMOUNT_TOLERANCE = float(os.getenv("AMOUNT_TOLERANCE", "0.01"))  # 对账金额容差
+AMOUNT_TOLERANCE = float(os.getenv("AMOUNT_TOLERANCE", "0.01"))  # 对账金额容差（精确匹配口径）
+
+# 凭证金额验证容差（宽松口径，2026-10-01 收敛自 voucher_cutter/voucher_linker 的类属性）。
+# 语义区别：AMOUNT_TOLERANCE 用于回单↔台账的"分钱级"对账；本常量用于凭证 PDF 上
+# OCR 识别金额与台账的"验证性"比对，OCR 误差大故放宽到 1 元。两处 voucher_* 模块
+# 统一引用此常量，不再各自硬编码。
+VOUCHER_AMOUNT_TOLERANCE = float(os.getenv("VOUCHER_AMOUNT_TOLERANCE", "1.0"))
 
 # --- 性能与日志 ---
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()

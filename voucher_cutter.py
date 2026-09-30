@@ -326,7 +326,7 @@ class VoucherCutter:
 class VoucherLinker:
     """按 (交易金额, 摘要, 凭证号) 三维关联PDF到台账"""
 
-    AMOUNT_TOLERANCE = 1.0
+    AMOUNT_TOLERANCE = _cfg.VOUCHER_AMOUNT_TOLERANCE  # 统一口径见 config.py（凭证验证宽松容差）
 
     def __init__(self):
         self.match_data = self._load_match_v2()

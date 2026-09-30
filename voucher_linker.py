@@ -90,7 +90,7 @@ def classify_summary(summary: str) -> str:
 class VoucherVerifier:
     """验证凭证PDF与台账的一致性"""
 
-    AMOUNT_TOLERANCE = 1.0
+    AMOUNT_TOLERANCE = config.VOUCHER_AMOUNT_TOLERANCE  # 统一口径见 config.py（凭证验证宽松容差）
 
     def __init__(self):
         self.match_data = self._load_match()
