@@ -290,3 +290,43 @@ class BrowserManager:
     def browser(self) -> Optional[Browser]:
         """获取当前浏览器实例。"""
         return self._browser
+
+
+def ensure_browsers(browsers_dir: Path) -> bool:
+    """确保 browsers/ 存在；缺失时调用 playwright 下载 chromium。
+
+    使用国内镜像加速（默认官方 cdn.playwright.dev 在国内访问受限）：
+      - 主镜像: https://cdn.npmmirror.com/binaries/playwright （已验证可用）
+      - 备用:   https://mirrors.huaweicloud.com/playwright
+
+    原三 GUI（download_tool_gui / input_vat_gui / owner_rent_gui）各持一份
+    逐字副本，2026-10-01 收敛至此（P2-11），GUI 侧改为 import 别名。
+
+    Returns:
+        browsers/ 是否就绪。
+    """
+    if browsers_dir.exists():
+        # 强制指向 exe 同级捆绑浏览器（不用 setdefault：用户系统若已设该变量且版本
+        # 不一致，会忽略捆绑浏览器并报 Executable doesn't exist）
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
+        return True
+
+    # 缺失 → 调用打包内的 playwright driver 下载 chromium（含 headless shell）
+    import subprocess
+    browsers_dir.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
+    # 国内镜像（若用户已设置 PLAYWRIGHT_DOWNLOAD_HOST 则优先使用）
+    env.setdefault("PLAYWRIGHT_DOWNLOAD_HOST", "https://cdn.npmmirror.com/binaries/playwright")
+    try:
+        from playwright._impl._driver import compute_driver_executable
+        node_exe, cli_js = compute_driver_executable()
+    except Exception:
+        node_exe, cli_js = "playwright", None  # 源码模式回退
+
+    cmd = [node_exe, cli_js, "install", "chromium"] if cli_js else [node_exe, "install", "chromium"]
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=3600)
+    if proc.returncode != 0:
+        raise RuntimeError(f"浏览器下载失败:\n{proc.stderr[-500:]}")
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
+    return True

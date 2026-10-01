@@ -41,30 +41,7 @@ def _resolve_browsers_dir() -> Path | None:
     return Path(sys.executable).resolve().parent / "browsers"
 
 
-def _ensure_browsers(browsers_dir: Path) -> bool:
-    """确保 browsers/ 存在；缺失时调用 playwright 下载 chromium（国内镜像）。"""
-    if browsers_dir.exists():
-        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
-        return True
-
-    import subprocess
-    browsers_dir.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
-    env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
-    env.setdefault("PLAYWRIGHT_DOWNLOAD_HOST",
-                   "https://cdn.npmmirror.com/binaries/playwright")
-    try:
-        from playwright._impl._driver import compute_driver_executable
-        node_exe, cli_js = compute_driver_executable()
-    except Exception:
-        node_exe, cli_js = "playwright", None
-
-    cmd = [node_exe, cli_js, "install", "chromium"] if cli_js else [node_exe, "install", "chromium"]
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=3600)
-    if proc.returncode != 0:
-        raise RuntimeError(f"浏览器下载失败:\n{proc.stderr[-500:]}")
-    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
-    return True
+from browser_manager import ensure_browsers as _ensure_browsers
 
 import config
 from config import ensure_directories

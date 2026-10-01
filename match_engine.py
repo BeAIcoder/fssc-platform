@@ -189,6 +189,8 @@ class WeightedMatchEngine:
 
         # 回单金额索引: {account: {amount_key: [(pdf_path, slice), ...]}}
         self.amount_index: dict[str, dict[str, list[tuple[str, ReceiptSlice]]]] = {}
+        # 反向索引: {id(slice): pdf_path}（P2-11，build_index 末构建，O(1) 反查来源PDF）
+        self._slice_source: dict[int, str] = {}
         self._built = False
 
     # ── 收集回单PDF ──
@@ -305,6 +307,14 @@ class WeightedMatchEngine:
         if verbose:
             print(f"\n  📊 索引统计: 总回单{total_slices}笔 → "
                   f"付款{debit_indexed}笔(已索引) / 收款{credit_filtered}笔(已排除) / 未知{unknown_indexed}笔(已索引)")
+
+        # 反向索引：切片对象 → 来源PDF（P2-11，替代匹配后处理的四层嵌套遍历）
+        self._slice_source = {
+            id(s): pdf_path
+            for acc_idx in self.amount_index.values()
+            for entries in acc_idx.values()
+            for pdf_path, s in entries
+        }
 
         self._built = True
 
@@ -783,26 +793,18 @@ class WeightedMatchEngine:
         if verbose:
             log_console(f"\n  🔍 开始匹配 {total} 条记录...", "回单匹配")
 
+        matched_count = 0
         for i, record in enumerate(records):
             result = self.match_one(record)
 
             if result.status in ("matched", "multi_candidate"):
                 # 裁切保存（多候选也保存最优匹配）
                 try:
-                    # 从切片中找对应的PDF路径
+                    # 尝试从索引中找到来源PDF
                     source_pdf = result.best_source_pdf
                     if not source_pdf and result.best_slice:
-                        # 尝试从索引中找到来源PDF
-                        for acc, acc_idx in self.amount_index.items():
-                            for amt_key, entries in acc_idx.items():
-                                for pdf_path, s in entries:
-                                    if s is result.best_slice:
-                                        source_pdf = pdf_path
-                                        break
-                                if source_pdf:
-                                    break
-                            if source_pdf:
-                                break
+                        # 反向索引 O(1) 反查（P2-11，原为四层嵌套遍历）
+                        source_pdf = self._slice_source.get(id(result.best_slice))
 
                     if source_pdf:
                         filename = self._generate_filename(record, result.best_slice)
@@ -824,10 +826,11 @@ class WeightedMatchEngine:
                     result.note += f" | 裁切失败: {e}"
 
             results.append(result)
+            if result.status == "matched":
+                matched_count += 1
 
             if verbose and (i + 1) % 50 == 0:
-                matched = sum(1 for r in results[:i + 1] if r.status == "matched")
-                print(f"      进度 {i + 1}/{total}  (已匹配 {matched})")
+                print(f"      进度 {i + 1}/{total}  (已匹配 {matched_count})")
 
         return results
 

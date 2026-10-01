@@ -143,6 +143,10 @@ _RAW_FIELD_MAP: dict[str, str] = {
 #: getData 中需要日期归一化的内部字段
 _RAW_DATE_FIELDS = ("actual_payment_date", "planned_payment_date", "apply_date")
 
+# 公共导出（P2-11）：替代跨模块私有符号导入（input_vat_ledger 等引用方改用此名）
+RAW_FIELD_MAP = _RAW_FIELD_MAP
+RAW_DATE_FIELDS = _RAW_DATE_FIELDS
+
 #: 输出子目录名
 DIR_APPROVALS = "审批单明细"
 

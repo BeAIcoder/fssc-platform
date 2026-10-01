@@ -85,8 +85,8 @@ from invoice_supplement import (
 from logger import log_console, log_debug, log_error
 from navigator import Navigator
 from owner_rent_ledger import (
-    _RAW_DATE_FIELDS,
-    _RAW_FIELD_MAP,
+    RAW_DATE_FIELDS,
+    RAW_FIELD_MAP,
     normalize_date_value,
 )
 from download_payments import (
@@ -1272,7 +1272,7 @@ class InputVatLedger:
             if not isinstance(row, dict):
                 continue
             rec: dict = {}
-            for internal, raw_key in _RAW_FIELD_MAP.items():
+            for internal, raw_key in RAW_FIELD_MAP.items():
                 v = row.get(raw_key, "")
                 rec[internal] = "" if v is None else (
                     normalize_date_value(v)
