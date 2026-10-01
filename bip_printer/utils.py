@@ -264,7 +264,10 @@ def _setup_logger() -> _logging.Logger:
     logger.addHandler(console_handler)
 
     # File handler with standard format
-    log_dir = Path(__file__).resolve().parent.parent / "logs"
+    # 日志目录统一走 config.LOG_DIR（支持 .env 覆盖；2026-10-01 修复：
+    # 原 Path(__file__).../"logs" 硬编码绕过 config，导致测试隔离失效）
+    from config import LOG_DIR as _LOG_DIR
+    log_dir = _LOG_DIR
     log_dir.mkdir(parents=True, exist_ok=True)
     file_handler = _logging.FileHandler(
         log_dir / "bip_printer.log", encoding="utf-8"

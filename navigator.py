@@ -105,7 +105,11 @@ class Navigator:
                     login_btn = page.locator('button:has-text("登录"), input[type="submit"], #dologin').first
                     if await login_btn.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                         await login_btn.click()
-                        await asyncio.sleep(config.UI_MODAL_WAIT)
+                        # 事件等待：登录按钮消失即表单已提交跳转（P1-7，替代固定 sleep）
+                        try:
+                            await login_btn.wait_for(state="hidden", timeout=config.UI_MODAL_WAIT)
+                        except Exception:
+                            pass
                         log_operation("FSSC直接登录", "已提交")
                         return True
                 except Exception as e:

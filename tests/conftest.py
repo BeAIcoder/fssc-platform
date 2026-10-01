@@ -1,7 +1,9 @@
 """共享 pytest fixtures - 为所有测试模块提供通用 fixture 数据。"""
 
 import os
+import shutil
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -12,6 +14,39 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+# ── 测试隔离：产出物重定向到会话临时目录（T3，2026-10-01） ──
+# 背景：被测代码按 config.OUTPUT_DIR / LOG_DIR 向项目树 output/、logs/ 写文件；
+# 残留会被"取最新文件"逻辑（如 batch_export_v5.py 的 原始数据_*.json 匹配）
+# 读到，导致复跑结果非确定。
+# 关键坑（2026-10-01 定位）：项目 .env 内 OUTPUT_DIR=./output，且 config.py
+# 以 load_dotenv(..., override=True) 加载——.env 会覆盖进程环境变量，直接设
+# os.environ["OUTPUT_DIR"] 无效。必须走 config.py 支持的 ENV_FILE 通道：
+# 该通道最后加载且同样 override=True，写入测试临时目录即可最终生效。
+# 确需对真实目录调试时设 FSSC_TEST_NO_ISOLATION=1 退出隔离。
+if not os.environ.get("FSSC_TEST_NO_ISOLATION"):
+    _SESSION_TMP = Path(tempfile.mkdtemp(prefix="fssc_test_out_"))
+    (_SESSION_TMP / "output").mkdir(parents=True, exist_ok=True)
+    (_SESSION_TMP / "logs").mkdir(parents=True, exist_ok=True)
+    _test_env = _SESSION_TMP / "test_isolation.env"
+    _test_env.write_text(
+        f"OUTPUT_DIR={_SESSION_TMP / 'output'}\n"
+        f"LOG_DIR={_SESSION_TMP / 'logs'}\n",
+        encoding="utf-8",
+    )
+    os.environ["ENV_FILE"] = str(_test_env)
+    os.environ["OUTPUT_DIR"] = str(_SESSION_TMP / "output")
+    os.environ["LOG_DIR"] = str(_SESSION_TMP / "logs")
+else:  # 调试模式：保留真实目录，不做会话清理
+    _SESSION_TMP = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _cleanup_session_tmp():
+    """会话结束清理测试临时产出目录（项目树自此零测试残留）。"""
+    yield
+    if _SESSION_TMP is not None:
+        shutil.rmtree(_SESSION_TMP, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------

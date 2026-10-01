@@ -432,7 +432,11 @@ class BatchExporterV5:
                 btn = page.locator(selector).first
                 if await btn.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
                     await btn.click()
-                    await asyncio.sleep(config.UI_SHORT_WAIT)
+                    # 事件等待：关闭按钮消失即弹窗已关闭（P1-7，替代固定 sleep）
+                    try:
+                        await btn.wait_for(state="hidden", timeout=config.UI_QUICK_TIMEOUT_MS)
+                    except Exception:
+                        pass
                     return
             except Exception as e:
                 log_error("关闭按钮检查", e)
