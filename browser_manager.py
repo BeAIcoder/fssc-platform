@@ -34,7 +34,7 @@ class BrowserManager:
         # Worker 专用的 Page 池：每个 worker 拥有独立的 Page 实例
         self._worker_pages: dict[int, Page] = {}
 
-    # 项目内置浏览器 revision（与 requirements.lock 的 playwright 1.60.0 绑定；
+    # 项目内置浏览器 revision（与 requirements-lock.txt 的 playwright 1.60.0 绑定；
     # 升级 playwright 时需同步更新此处与项目根 browsers/）
     _BROWSER_REVISIONS = ("chromium-1223", "chromium_headless_shell-1223")
 
