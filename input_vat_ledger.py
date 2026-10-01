@@ -932,7 +932,9 @@ class InputVatLedger:
             self.debug.dump(f"attachments_{doc_no}",
                             [{"name": a.get("name"), "url": a.get("url")}
                              for a in atts])
-            paths = exporter.download_attachments(atts, str(doc_dir), detail.url)
+            # 同步下载放线程池执行，避免阻塞事件循环（P0-3）
+            paths = await asyncio.to_thread(
+                exporter.download_attachments, atts, str(doc_dir), detail.url)
             files = [Path(p) for p in (paths or [])]
             sel = [f for f in files if _is_invoice_like(f)]
             dropped = [f for f in files if not _is_invoice_like(f)]

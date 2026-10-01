@@ -1004,7 +1004,9 @@ class OwnerRentLedger:
             try:
                 atts = await exporter.extract_attachments(frame, doc_no)
                 if atts:
-                    att_paths = exporter.download_attachments(atts, str(parts_dir), url)
+                    # 同步下载放线程池执行，避免阻塞事件循环（P0-3）
+                    att_paths = await asyncio.to_thread(
+                        exporter.download_attachments, atts, str(parts_dir), url)
                     files.extend(Path(p) for p in att_paths)
                     result["attachments"] = len(att_paths)
             except Exception as e:

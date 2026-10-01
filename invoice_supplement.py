@@ -529,7 +529,9 @@ class InvoiceSupplementDownloader:
             # 附件（发票 PDF 等）
             atts = await self._exporter.extract_attachments(detail, doc_no)
             if atts:
-                paths = self._exporter.download_attachments(atts, str(rec_tmp), detail.url)
+                # 同步下载放线程池执行，避免阻塞事件循环（P0-3）
+                paths = await asyncio.to_thread(
+                    self._exporter.download_attachments, atts, str(rec_tmp), detail.url)
                 files.extend(Path(p) for p in (paths or []))
 
             # 关闭详情弹窗（close_detail 点关闭按钮，再 JS 强制清层防止残留

@@ -496,7 +496,9 @@ class BatchExporterV5:
         # 3. 提取并下载附件
         attachments = await self.extract_attachments(detail_frame, document_no)
         if attachments:
-            att_paths = self.download_attachments(attachments, record_dir, detail_url)
+            # 同步下载放线程池执行，避免阻塞事件循环（P0-3）
+            att_paths = await asyncio.to_thread(
+                self.download_attachments, attachments, record_dir, detail_url)
             result["files"].extend(att_paths)
 
         # 4. 打印申请单审批表（用lookApplayDoc的正确URL）

@@ -730,7 +730,9 @@ class PaymentDownloader:
             # 5. 下载附件/发票
             attachments = await self._exporter.extract_attachments(detail_frame, doc_no)
             if attachments:
-                att_paths = self._exporter.download_attachments(attachments, str(rec_tmp), detail_url)
+                # 同步下载放线程池执行，避免阻塞事件循环（P0-3）
+                att_paths = await asyncio.to_thread(
+                    self._exporter.download_attachments, attachments, str(rec_tmp), detail_url)
                 files.extend(Path(p) for p in att_paths)
 
             # 6. 立项流程打印式合同（仅付款单类）
