@@ -1,0 +1,9 @@
+{
+  "boc_receipt_files": [
+    "YOUR_BOC_RECEIPT_1.pdf",
+    "YOUR_BOC_RECEIPT_2.pdf"
+  ],
+  "ccb_receipt_files": [
+    "YOUR_CCB_RECEIPT_1.pdf"
+  ]
+}

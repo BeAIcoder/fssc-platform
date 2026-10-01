@@ -91,5 +91,8 @@ archive/
 # 银行账号映射配置（含真实账号）
 bank_accounts.json
 
+# 回单文件名清单（含真实回单文件名）
+receipt_files.json
+
 # 业主租金台账 dev 运行产物（探测/e2e 输出）
 dev/owner_rent/

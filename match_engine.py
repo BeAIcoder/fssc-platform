@@ -36,23 +36,27 @@ RECEIPT_DIR = config.RECEIPT_DIR
 TMP_EXTRACT_DIR = config.TMP_EXTRACT_DIR
 MATCH_DIR = config.MATCH_DIR
 
-# 中行回单（不在 _tmp_extract 里）
-BOC_RECEIPT_FILES = [
-    RECEIPT_DIR / "云南中行2026.1-4回单.pdf",
-    RECEIPT_DIR / "云南中行2026.5-6回单.pdf",
-]
+# ── 中行/建行回单文件名清单（从 receipt_files.json 加载，避免硬编码真实文件名；
+#    两组均不在 _tmp_extract 里）──
+def _load_receipt_files() -> dict:
+    """从 receipt_files.json 加载回单文件名清单，文件不存在则返回空字典。"""
+    _cfg_path = Path(__file__).resolve().parent / "receipt_files.json"
+    if _cfg_path.exists():
+        try:
+            with open(_cfg_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            log_error("加载回单文件配置失败", e)
+            pass
+    return {}
 
-# 建行回单（不在 _tmp_extract 里）
-CCB_RECEIPT_FILES = [
-    RECEIPT_DIR / "云南0354建行2026.1-3回单.pdf",
-    RECEIPT_DIR / "云南0354建行2026.4回单.pdf",
-    RECEIPT_DIR / "云南0354建行2026.5.1-6.15回单.pdf",
-    RECEIPT_DIR / "云南0354建行6.15-6.30回单.pdf",
-    RECEIPT_DIR / "云南0956建行2026.1-3回单.pdf",
-    RECEIPT_DIR / "云南0956建行2026.4回单.pdf",
-    RECEIPT_DIR / "云南0956建行2026.5.1-6.15回单.pdf",
-    RECEIPT_DIR / "云南0956建行6.15-6.30回单.pdf",
-]
+_receipt_cfg = _load_receipt_files()
+# 中行回单
+BOC_RECEIPT_FILES = [RECEIPT_DIR / n
+                     for n in _receipt_cfg.get("boc_receipt_files", [])]
+# 建行回单
+CCB_RECEIPT_FILES = [RECEIPT_DIR / n
+                     for n in _receipt_cfg.get("ccb_receipt_files", [])]
 
 # ── 银行账号到收款银行标识映射（从 bank_accounts.json 加载，避免硬编码真实账号）──
 import json as _json
