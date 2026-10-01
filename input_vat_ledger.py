@@ -1360,7 +1360,8 @@ class InputVatLedger:
                 return t
         except Exception as e:
             log_debug("审批时间页面fetch", f"{doc_no}: {e}")
-        t = fetch_approval_time_requests(doc_no)
+        # 同步 requests 调用放线程池执行，避免阻塞事件循环（P0-3）
+        t = await asyncio.to_thread(fetch_approval_time_requests, doc_no)
         if t:
             self.debug.log("approval_time_requests", doc=doc_no, value=t)
         else:
