@@ -1,7 +1,29 @@
 # FSSC 财务自动化平台 — Bug 发现与修复记录
 
 > 持续记录各版本发现并修复的问题，方便回溯与回归验证。
-> 最新一轮：**2026-09-24（09-18 审查报告 P3 演进项清理：凭据备份命名+回验、密钥权限/DPAPI 加固、死代码清理、模块命名治理、5 个零测试模块补 272 项测试，pytest 1529 passed / 16 skipped / 0 failed）**。
+> 最新一轮：**2026-10-01（新一轮审查修复：P0-2 DPAPI 密钥 gitignore 排除、P0-3 事件循环阻塞 5+1 处 asyncio.to_thread、P1-5 requirements-lock 依赖锁定、P1-7 事件等待、P2-11 三合一重构、N-2 金额工具/进项判定抽离、R-14/P2-4 回单文件名配置化、测试隔离两处根因，pytest 1626 passed / 16 skipped / 0 failed）**。
+
+---
+
+## 2026-10-01 — 新一轮审查修复（R/P/N 编号，8 个提交）
+
+| 编号 | 内容 | 处理 |
+|------|------|------|
+| P0-2 | DPAPI 密钥文件可能入库 | `.gitignore` 增加 `*.dpapi` |
+| P0-3 | 附件同步下载阻塞事件循环 | 5 个模块（batch_export_v5/download_payments/input_vat_ledger/invoice_supplement/owner_rent_ledger）改 `asyncio.to_thread` 包裹；漏网的 input_vat_ledger 审批时间第三级退路同款修复（R-1） |
+| P1-5 | 依赖未锁定 | 生成 `requirements-lock.txt`；删除旧 `requirements.lock`，文档/注释统一改指（R-2） |
+| P1-7 | 固定 sleep 等待 | close_detail/登录后改事件等待 |
+| P2-11 | 三处重复与性能 | `_ensure_browsers` 收敛至 `browser_manager`（三个 GUI 各去一份副本）；`_RAW_FIELD_MAP` 公共导出；match_engine 反查 O(1) 索引 + 进度统计去 O(n²) |
+| N-2 | 金额工具/进项判定分散 | 抽离 `money_utils.py`（金额工具+容差常量，+58 测试）与 `input_vat_file_probe.py`（进项文件判定），input_vat_ledger 瘦身 179 行 |
+| R-14/P2-4 | match_engine 硬编码真实回单文件名 | 移入 `receipt_files.json` 配置（附 `.example`，真实配置 gitignore 排除） |
+| 测试隔离 | 测试产出物污染仓库 | conftest 重定向会话临时目录，修 `.env` override 抢占与 bip_printer 硬编码 logs 两处根因 |
+
+背景：09-29 两工具分支落账（业主租金台账 + 进项抵扣对账，后者含 87 例单测与
+PRD/SPEC/使用说明/DEBUG口径四篇文档），本轮为该代码库的审查收尾。
+
+### 验证
+
+pytest **1626 passed / 16 skipped / 0 failed**（1642 项）。
 
 ---
 
@@ -518,4 +540,4 @@ v3.6 变更**未提交**（用户确认暂不提交）。41 个文件保留在�
 
 ---
 
-*记录维护：2026-09-24（P3 演进项清理，09-18 审查报告 P3×8 全部闭环）*
+*记录维护：2026-10-01（新一轮审查修复 R/P/N 编号 8 提交）*
