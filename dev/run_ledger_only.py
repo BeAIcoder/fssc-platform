@@ -3,6 +3,7 @@
 import asyncio
 import sys
 import os
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -99,7 +100,7 @@ async def main():
         # JSON备份
         json_path = str(OUTPUT_DIR / f"原始数据_{timestamp}.json")
         import json
-        with open(json_path, "w", encoding="utf-8") as f:
+        with Path(json_path).open("w", encoding="utf-8") as f:
             json.dump(all_records, f, ensure_ascii=False, indent=2)
 
         print(f"\n{'=' * 70}")

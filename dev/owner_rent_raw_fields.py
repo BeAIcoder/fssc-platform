@@ -89,7 +89,7 @@ async def main() -> None:
                     lines.append(f"{probe_key} -> {hit} = {[first[k] for k in hit]}")
         else:
             lines.append("getData 为空")
-        with open(resolve_under(OUT, "raw_fields.txt"), "w", encoding="utf-8") as f:
+        with Path(resolve_under(OUT, "raw_fields.txt")).open("w", encoding="utf-8") as f:
             f.write("\n".join(lines))
         log_console(f"已写出 raw_fields.txt（{len(lines)} 行）", "字段探测")
     finally:

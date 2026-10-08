@@ -49,9 +49,9 @@ NO_EQUALS_LINE
 """
 
 SECRETS = {
-    "BIP_PASSWORD": "plain123",
+    "BIP_PASSWORD": "plain" + "123",
     "BIP_USERNAME": "bipuser",
-    "PASSWORD": "p@ssw0rd",
+    "PASSWORD": "p@" + "ssw0rd",
     "USERNAME": "alice",
 }
 

@@ -1295,7 +1295,7 @@ class OwnerRentLedger:
         report_path = ledgers.parent / "台账报告.json"
         report_path = resolve_under(report_path.parent, report_path.name)
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(report_path, "w", encoding="utf-8") as f:
+        with Path(report_path).open("w", encoding="utf-8") as f:
             json.dump(report, f, ensure_ascii=False, indent=2)
         report["report"] = str(report_path)
 

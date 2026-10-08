@@ -140,7 +140,7 @@ def sample_pdf_files(temp_dir):
         writer.add_blank_page(width=595, height=842)
 
         filepath = str(temp_dir / f"test_{i}.pdf")
-        with open(filepath, "wb") as f:
+        with Path(filepath).open("wb") as f:
             writer.write(f)
         pdf_paths.append(filepath)
 

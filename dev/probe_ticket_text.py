@@ -59,7 +59,7 @@ def main() -> None:
                 lines.append(text.rstrip())
         finally:
             doc.close()
-    with open(out_path, "w", encoding="utf-8") as fh:
+    with Path(out_path).open("w", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
     print(f"dump -> {out_path} ({len(lines)} lines)")
 

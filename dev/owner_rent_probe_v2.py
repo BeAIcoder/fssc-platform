@@ -70,7 +70,7 @@ async def main() -> None:
             except Exception as e:
                 log_error(f"探测 {source}", e)
 
-        with open(resolve_under(OUT, "probe_records.json"), "w", encoding="utf-8") as f:
+        with Path(resolve_under(OUT, "probe_records.json")).open("w", encoding="utf-8") as f:
             json.dump(hits, f, ensure_ascii=False, indent=2, default=str)
         log_console(f"命中某业主已付款 {len(hits)} 条", "探测V2")
         for r in hits[:30]:
@@ -91,7 +91,7 @@ async def main() -> None:
                 title = await exporter.extract_detail_title(frame)
                 log_console(f"详情标题: {title}", "探测V2")
                 detail_text = await frame.evaluate("() => document.body.innerText")
-                with open(resolve_under(OUT, "probe_detail.txt"), "w", encoding="utf-8") as f:
+                with Path(resolve_under(OUT, "probe_detail.txt")).open("w", encoding="utf-8") as f:
                     f.write(f"URL: {url}\nTITLE: {title}\n\n{detail_text}")
                 pdf_path = str(resolve_under(OUT, "probe_approval.pdf"))
                 ok = await exporter.print_approval_history(url, doc_no, pdf_path)
@@ -104,7 +104,7 @@ async def main() -> None:
                         texts.append(f"--- page {i + 1} ---\n{doc[i].get_text()}")
                     doc.close()
                     full = "\n".join(texts)
-                    with open(resolve_under(OUT, "probe_approval.txt"), "w", encoding="utf-8") as f:
+                    with Path(resolve_under(OUT, "probe_approval.txt")).open("w", encoding="utf-8") as f:
                         f.write(full)
                     period, label = parse_attribution_period(full)
                     log_console(f"归属周期解析: [{label}] -> {period or '未识别'}", "探测V2")

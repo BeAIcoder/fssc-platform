@@ -1019,7 +1019,7 @@ def save_report(results: list[dict], output_root: Path | None = None) -> None:
     out_root = output_root if output_root is not None else OUT_ROOT
     report_file = out_root / "下载报告.json"
     report_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(report_file, "w", encoding="utf-8") as f:
+    with Path(report_file).open("w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=2)
 
     completed = sum(1 for r in results if r["status"] == "completed")

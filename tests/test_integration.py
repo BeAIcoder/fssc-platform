@@ -98,13 +98,13 @@ class TestPDFMerger:
             p1 = Path(tmpdir) / "a.pdf"
             w = PdfWriter()
             w.add_blank_page(595, 842)
-            with open(p1, "wb") as f:
+            with Path(p1).open("wb") as f:
                 w.write(f)
 
             p2 = Path(tmpdir) / "b.pdf"
             w2 = PdfWriter()
             w2.add_blank_page(595, 842)
-            with open(p2, "wb") as f:
+            with Path(p2).open("wb") as f:
                 w2.write(f)
 
             merger = PDFMerger()

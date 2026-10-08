@@ -694,7 +694,7 @@ def main() -> None:
 
         # 保存关联报告
         report_path = OUTPUT_DIR / "voucher_link_report.json"
-        with open(report_path, "w", encoding="utf-8") as f:
+        with Path(report_path).open("w", encoding="utf-8") as f:
             json.dump(results, f, ensure_ascii=False, indent=2)
         print(f"\n💾 关联报告: {report_path}")
 

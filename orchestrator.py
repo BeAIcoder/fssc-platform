@@ -221,7 +221,7 @@ class Orchestrator:
         import json
         raw_json_path = OUTPUT_DIR / f"原始数据_{timestamp}.json"
         try:
-            with open(raw_json_path, "w", encoding="utf-8") as f:
+            with Path(raw_json_path).open("w", encoding="utf-8") as f:
                 json.dump(self._records, f, ensure_ascii=False, indent=2)
             log_operation("协调器", f"原始数据已保存: {raw_json_path}")
         except Exception as e:

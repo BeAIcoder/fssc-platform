@@ -78,7 +78,7 @@ class _FakeMergeTargetDoc:
         # 写出非空文件，使 _process_period_batch 的 .exists() 检查判定为已生成，
         # 避免成功提取的凭证被误判为"批次未覆盖"而触发逐个回退打印。
         try:
-            with open(path, "wb") as fh:
+            with Path(path).open("wb") as fh:
                 fh.write(b"%PDF-1.4 fake-voucher-page")
         except (TypeError, OSError):
             pass

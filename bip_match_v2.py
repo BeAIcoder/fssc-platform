@@ -862,7 +862,7 @@ class BipMatchEngine:
         # 导致下游 build_bip_index 等读取崩溃）
         self.output_dir.mkdir(exist_ok=True)
         tmp_match = self.new_match_file.with_name(self.new_match_file.name + ".tmp")
-        with open(tmp_match, "w", encoding="utf-8") as f:
+        with Path(tmp_match).open("w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=2)
         os.replace(str(tmp_match), str(self.new_match_file))
         print(f"\n💾 已保存: {self.new_match_file}")

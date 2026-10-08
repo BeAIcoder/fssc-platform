@@ -14,6 +14,7 @@
 import asyncio
 import os
 import sys
+from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -62,12 +63,12 @@ async def main() -> None:
 
         # 1. 详情页全文
         detail_text = await frame.evaluate("() => document.body.innerText")
-        with open(resolve_under(OUT, "detail_full.txt"), "w", encoding="utf-8") as f:
+        with Path(resolve_under(OUT, "detail_full.txt")).open("w", encoding="utf-8") as f:
             f.write(f"URL: {url}\n\n{detail_text}")
         # 审批相关行
         lines = [l.strip() for l in detail_text.splitlines()
                  if any(k in l for k in ("审批", "流程", "批准", "已通过", "提交"))]
-        with open(resolve_under(OUT, "detail_approval_lines.txt"), "w", encoding="utf-8") as f:
+        with Path(resolve_under(OUT, "detail_approval_lines.txt")).open("w", encoding="utf-8") as f:
             f.write("\n".join(lines))
         log_console(f"详情页审批相关行数: {len(lines)}", "深挖")
 
@@ -83,16 +84,16 @@ async def main() -> None:
                                   timeout=config.DEFAULT_TIMEOUT_MS)
             await asyncio.sleep(8)
             html = await print_page.content()
-            with open(resolve_under(OUT, "print_page.html"), "w", encoding="utf-8") as f:
+            with Path(resolve_under(OUT, "print_page.html")).open("w", encoding="utf-8") as f:
                 f.write(html)
             # 打印页文本里审批日志区
             ptext = await print_page.evaluate("() => document.body.innerText")
-            with open(resolve_under(OUT, "print_page_text.txt"), "w", encoding="utf-8") as f:
+            with Path(resolve_under(OUT, "print_page_text.txt")).open("w", encoding="utf-8") as f:
                 f.write(ptext)
             log_console(f"打印页HTML {len(html)} 字符", "深挖")
         finally:
             await print_page.close()
-        with open(resolve_under(OUT, "print_requests.txt"), "w", encoding="utf-8") as f:
+        with Path(resolve_under(OUT, "print_requests.txt")).open("w", encoding="utf-8") as f:
             f.write("\n".join(requests_seen))
         log_console(f"打印页请求数: {len(requests_seen)}", "深挖")
     finally:

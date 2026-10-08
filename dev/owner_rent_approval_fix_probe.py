@@ -14,6 +14,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -35,7 +36,7 @@ DOC_NO = "90000AP0623072100005"
 
 
 def w(name: str, text: str) -> None:
-    with open(resolve_under(OUT, name), "w", encoding="utf-8") as f:
+    with Path(resolve_under(OUT, name)).open("w", encoding="utf-8") as f:
         f.write(text)
 
 

@@ -1,6 +1,7 @@
 """PDF 合并模块单元测试 - 测试 PDFMerger 的合并、验证和信息获取功能。"""
 
 import os
+from pathlib import Path
 
 import pytest
 from pypdf import PdfWriter
@@ -24,7 +25,7 @@ def single_page_pdf(temp_dir):
     filepath = str(temp_dir / "single.pdf")
     writer = PdfWriter()
     writer.add_blank_page(width=595, height=842)
-    with open(filepath, "wb") as f:
+    with Path(filepath).open("wb") as f:
         writer.write(f)
     return filepath
 
@@ -36,7 +37,7 @@ def multi_page_pdf(temp_dir):
     writer = PdfWriter()
     for _ in range(3):
         writer.add_blank_page(width=595, height=842)
-    with open(filepath, "wb") as f:
+    with Path(filepath).open("wb") as f:
         writer.write(f)
     return filepath
 
@@ -49,7 +50,7 @@ def three_pdfs(temp_dir):
         filepath = str(temp_dir / f"doc_{i}.pdf")
         writer = PdfWriter()
         writer.add_blank_page(width=595, height=842)
-        with open(filepath, "wb") as f:
+        with Path(filepath).open("wb") as f:
             writer.write(f)
         paths.append(filepath)
     return paths
@@ -59,7 +60,7 @@ def three_pdfs(temp_dir):
 def empty_file(temp_dir):
     """创建一个空文件（非 PDF），返回路径。"""
     filepath = str(temp_dir / "empty.bin")
-    with open(filepath, "wb") as f:
+    with Path(filepath).open("wb") as f:
         pass  # 写入 0 字节
     return filepath
 
@@ -68,7 +69,7 @@ def empty_file(temp_dir):
 def invalid_pdf_file(temp_dir):
     """创建内容无效的 PDF 文件，返回路径。"""
     filepath = str(temp_dir / "invalid.pdf")
-    with open(filepath, "wb") as f:
+    with Path(filepath).open("wb") as f:
         f.write(b"Not a valid PDF content")
     return filepath
 

@@ -415,7 +415,7 @@ class BatchExporterV5:
                         log_error("下载附件",
                                   f"{name} - 内容非PDF(疑似登录页/错误页)，已丢弃")
                         continue
-                    with open(filepath, 'wb') as f:
+                    with Path(filepath).open('wb') as f:
                         f.write(content)
                     downloaded.append(filepath)
                     log_operation("下载附件", f"OK [{att_type}] {name} ({len(content)} bytes)")
@@ -717,7 +717,7 @@ async def main() -> None:
         log_console(f"  完成: {completed}/{len(all_results)} | 失败: {failed}", "批量导出")
         print(f"  输出: {SAVE_ROOT}")
 
-        with open(SAVE_ROOT / "export_report.json", 'w', encoding='utf-8') as f:
+        with Path(SAVE_ROOT / "export_report.json").open('w', encoding='utf-8') as f:
             json.dump(all_results, f, ensure_ascii=False, indent=2)
 
     finally:
