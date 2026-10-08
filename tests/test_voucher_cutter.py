@@ -134,7 +134,7 @@ class TestVoucherLinkerScoreSummary:
 
     def test_payee_partial_match(self):
         """收款人前4字匹配得35分"""
-        score = self.linker._score_summary("示例付了款", "示例商业管理有限公司", "")
+        score = self.linker._score_summary("示例商业付了款", "示例商业管理有限公司", "")
         assert score >= 35
 
     def test_source_keyword_match(self):

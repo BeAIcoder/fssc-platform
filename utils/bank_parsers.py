@@ -20,6 +20,7 @@
 
 import re
 
+import config
 from utils.ledger_utils import to_float
 
 
@@ -376,7 +377,7 @@ def parse_ccb_fields(text: str) -> dict:
 
     # ── 电子缴税付款凭证 特殊处理 ──
     if '电子缴税付款凭证' in text:
-        result['payer'] = '示例商业管理有限公司'
+        result['payer'] = config.COMPANY_FULL_NAME
         result['payee'] = '国税局'
         # 从 "征收机关名称" 提取更详细的收款人信息
         m = re.search(r'征收机关名称[（(]委托方[）)][：:]\s*(.+?)(?:\n|$)', text)
@@ -420,7 +421,7 @@ def parse_ccb_fields(text: str) -> dict:
                 result['payee'] = names_clean[1] if len(names_clean) > 1 else ''
         elif len(names_clean) == 1:
             result['payer'] = names_clean[0]
-            result['payee'] = '示例商业管理有限公司'
+            result['payee'] = config.COMPANY_FULL_NAME
     else:
         # 无示例账号，简单分配（inline_labelled 时已落位，跳过）
         if not inline_labelled:

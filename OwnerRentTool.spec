@@ -25,6 +25,12 @@ datas = [
     (str(PROJECT / "company_codes.json"), "."),
 ]
 
+# 本机真实业务名称（local_business.json 不入库）：构建机上存在时一并打包，
+# 缺失则运行时回退内置示例值（见 config.py 业务档案加载）。
+_local_business = PROJECT / "local_business.json"
+if _local_business.exists():
+    datas.append((str(_local_business), "."))
+
 binaries = []
 hiddenimports = []
 

@@ -121,7 +121,7 @@ class OwnerRentGUI:
         row3 = ttk.Frame(cond)
         row3.pack(fill=tk.X, pady=2)
         ttk.Label(row3, text="租金收款方:").pack(side=tk.LEFT)
-        self.payee_var = tk.StringVar(value="某业主")
+        self.payee_var = tk.StringVar(value=config.OWNER_PAYEE)
         ttk.Entry(row3, textvariable=self.payee_var, width=24).pack(side=tk.LEFT, padx=6)
         ttk.Label(row3, text="(付款对象名称包含该关键词即计入台账)",
                   foreground="#666666").pack(side=tk.LEFT)

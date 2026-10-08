@@ -39,10 +39,8 @@ BIP_MATCH_JSON = config.V2_MATCH_FILE
 RECEIPT_MATCH_JSON = OUTPUT_DIR / "BankReceiptMatch" / "_匹配结果_最终.json"
 
 SOURCE_DIRS = {
-    "示例综合项目": OUTPUT_DIR / "示例综合项目_合并PDF",
-    "金湾": OUTPUT_DIR / "金湾_合并PDF",
-    "园洲": OUTPUT_DIR / "园洲_合并PDF",
-    "茶溪": OUTPUT_DIR / "茶溪_合并PDF",
+    name: OUTPUT_DIR / f"{name}_合并PDF"
+    for name in config.COMPANY_CODE_MAP.values()
 }
 
 GREEN = ColorScheme.GREEN

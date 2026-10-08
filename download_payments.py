@@ -48,10 +48,9 @@ from utils.pdf_utils import merge_pdfs as _merge_pdfs_util, open_pdf
 
 # ── 常量 ──
 
-# 本项目关注的 4 个云南项目（公司代码 → 项目名）
-# 与 config.COMPANY_CODE_MAP / company_codes.json 保持一致
-TARGET_COMPANY_CODES = {"90000", "90002", "90001", "90003"}
-TARGET_PROJECTS = {"示例综合项目", "茶溪", "金湾", "园洲"}
+# 本项目关注的项目（公司代码 → 项目名），单一数据源：config（业务档案）
+TARGET_COMPANY_CODES = set(config.COMPANY_CODE_MAP)
+TARGET_PROJECTS = set(config.COMPANY_CODE_MAP.values())
 
 # 全部 8 种业务来源（含发票补录单——走独立查询页链路 invoice_supplement.py）
 TARGET_SOURCES = [

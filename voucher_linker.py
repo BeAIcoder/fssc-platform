@@ -45,14 +45,9 @@ RECORDS_DIR = config.RECORDS_DIR
 BIP_PDF_DIR = config.BIP_PDF_DIR
 PAYMENT_ACCOUNT_DIR = config.PAYMENT_ACCOUNT_DIR
 
-# ── 账簿映射 ──
-CODE_TO_BOOK = {"90001": "金湾", "90002": "茶溪", "90000": "示例", "90003": "园洲"}
-BOOK_FULL = {
-    "金湾": "金湾广场项目",
-    "茶溪": "茶溪商业街项目",
-    "示例": "示例商业管理有限公司",
-    "园洲": "园洲商务中心项目",
-}
+# ── 账簿映射（单一数据源：config）──
+CODE_TO_BOOK = config.CODE_TO_BOOK_SHORT
+BOOK_FULL = config.BOOK_SHORT_TO_FULL
 
 # ── 摘要关键词分类 (复用 bip_match_v2) ──
 SUMMARY_KEYWORDS = {

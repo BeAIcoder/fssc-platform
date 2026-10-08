@@ -292,7 +292,7 @@ class BIPQueryMixin:
             const bookShort = args.bookShort;
             const keywords = [bookFull, bookShort,
                 bookFull.replace('项目',''),
-                bookFull.replace('示例',''),
+                bookFull.replace(args.companyPrefix,''),
                 bookFull.slice(-6),
             ].filter(Boolean);
 
@@ -408,7 +408,7 @@ class BIPQueryMixin:
                 selectedCount: selectedCount,
                 allBtnTexts: [...new Set(allBtnTexts)],
             };
-        }""", {"bookFull": book_full, "bookShort": book_short})
+        }""", {"bookFull": book_full, "bookShort": book_short, "companyPrefix": config.COMPANY_PREFIX})
 
         _log(f"选中结果: selectMatch={select_result.get('selectMatchClicked')}, 已选={select_result.get('selectedCount')}, 按钮={select_result.get('allBtnTexts','')[:80]}", "OK" if select_result.get('selectMatchClicked') or (select_result.get('selectedCount', -1) or 0) > 0 else "WARN")
 
@@ -419,7 +419,7 @@ class BIPQueryMixin:
                 const bookFull = args.bookFull;
                 const bookShort = args.bookShort;
                 const keywords = [bookFull, bookShort,
-                    bookFull.replace('项目',''), bookFull.replace('示例',''),
+                    bookFull.replace('项目',''), bookFull.replace(args.companyPrefix,''),
                     bookFull.slice(-6),
                 ].filter(Boolean);
 
@@ -453,7 +453,7 @@ class BIPQueryMixin:
                     return {dblclicked: true, text: target.text.substring(0, 60)};
                 }
                 return {error: 'element not found'};
-            }""", {"bookFull": book_full, "bookShort": book_short})
+            }""", {"bookFull": book_full, "bookShort": book_short, "companyPrefix": config.COMPANY_PREFIX})
             _log(f"双击结果: {dblclick_result}", "INFO")
             await asyncio.sleep(config.UI_PAGE_LOAD_WAIT)
 

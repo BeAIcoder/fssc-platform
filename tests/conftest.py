@@ -15,6 +15,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+# 业务档案：单元测试一律走示例值（真实业务名称不入库、不参与断言）。
+# 必须在任何 import config 之前设置（conftest 先于测试模块被导入）。
+os.environ["FSSC_BUSINESS_EXAMPLE"] = "1"
+
 # ── 测试隔离：产出物重定向到会话临时目录（T3，2026-10-01） ──
 # 背景：被测代码按 config.OUTPUT_DIR / LOG_DIR 向项目树 output/、logs/ 写文件；
 # 残留会被"取最新文件"逻辑（如 batch_export_v5.py 的 原始数据_*.json 匹配）

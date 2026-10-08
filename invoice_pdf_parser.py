@@ -26,8 +26,15 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 
-#: 本方购买方名称关键词（销售方 = 公司名中不含这些关键词的那一个）
-DEFAULT_BUYER_KEYWORDS: tuple[str, ...] = ("示例", "某物业")
+import config
+
+#: 本方购买方名称关键词（销售方 = 公司名中不含这些关键词的那一个），来自 config（业务档案）
+DEFAULT_BUYER_KEYWORDS: tuple[str, ...] = config.BUYER_KEYWORDS
+
+
+def _is_own_company(name: str) -> bool:
+    """名称是否含本方（购方）公司关键词——用于区分销售方/购方。"""
+    return any(kw in name for kw in DEFAULT_BUYER_KEYWORDS)
 
 #: 行内含这些词的行不参与「孤立发票号码 / 公司名 / 日期」扫描
 _NOISE_LINE_RE = re.compile(
@@ -413,7 +420,7 @@ def parse_ticket_text(text: str) -> dict | None:
         "invoice_date": _ticket_date(t),
         "seller_name": seller,
         "buyer_name": next(
-            (n for n in _company_names(t) if "示例" in n), ""),
+            (n for n in _company_names(t) if _is_own_company(n)), ""),
         "amount_no_tax": no_tax,
         "amount_tax": tax,
         "amount_total": total,
@@ -437,7 +444,7 @@ def _resolve_seller_from_text(text: str) -> str:
     """票据销售方：数电发票取非本方公司名；行程单取填开单位/承运人。"""
     names = _company_names(text)
     for n in names:
-        if "示例" not in n:
+        if not _is_own_company(n):
             return n
     # 铁路票无销售方时记「中国铁路」
     if "中国铁路" in text or "铁路" in text:

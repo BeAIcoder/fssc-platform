@@ -50,14 +50,9 @@ MATCH_V2_FILE = _cfg.V2_MATCH_FILE
 RECORDS_DIR = _cfg.RECORDS_DIR
 SPLIT_DIR = _cfg.SPLIT_DIR
 
-# ── 账簿映射 (复用 bip_match_v2) ──
-BOOK_FULL_TO_SHORT = {
-    "金湾广场项目": "金湾",
-    "茶溪商业街项目": "茶溪",
-    "示例商业管理有限公司": "示例",
-    "园洲商务中心项目": "园洲",
-}
-CODE_TO_BOOK = {"90001": "金湾", "90002": "茶溪", "90000": "示例", "90003": "园洲"}
+# ── 账簿映射（单一数据源：config 从业务档案读取）──
+BOOK_FULL_TO_SHORT = _cfg.BOOK_FULL_TO_SHORT
+CODE_TO_BOOK = _cfg.CODE_TO_BOOK_SHORT
 
 
 # ════════════════════════════════════════════════════════════════════

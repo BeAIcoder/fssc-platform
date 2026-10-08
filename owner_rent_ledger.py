@@ -83,8 +83,8 @@ from utils.pdf_utils import merge_pdfs as _merge_pdfs_util, open_pdf, get_page_c
 
 # ── 常量 ──
 
-#: 默认租金收款方（付款对象名称模糊匹配关键词）
-DEFAULT_PAYEE = "某业主"
+#: 默认租金收款方（付款对象名称模糊匹配关键词），来自 config（业务档案）
+DEFAULT_PAYEE = config.OWNER_PAYEE
 
 #: 默认起始日期（用户口径：2018 年起至今）
 DEFAULT_DATE_START = "2018-01-01"

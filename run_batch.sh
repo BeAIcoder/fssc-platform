@@ -8,6 +8,10 @@ cd "$(dirname "$0")"
 TOTAL_TARGET=198
 MAX_ROUNDS=20
 
+# 账簿简称列表：优先读本机 local_business.json（真实值，不入库），缺失则用示例值
+BOOKS=$(python -c "import json,pathlib;p=pathlib.Path('local_business.json');d=json.loads(p.read_text(encoding='utf-8')) if p.exists() else {};print(' '.join(s for _,s in d.get('books',[])))" 2>/dev/null)
+[ -z "$BOOKS" ] && BOOKS="金湾 茶溪 示例 园洲"
+
 for round in $(seq 1 $MAX_ROUNDS); do
     count=$(ls output/bip_voucher_pdfs/*.pdf 2>/dev/null | wc -l)
     echo ""
@@ -21,7 +25,7 @@ for round in $(seq 1 $MAX_ROUNDS); do
     fi
     
     # 依次处理每个账簿
-    for book in 金湾 茶溪 示例 园洲; do
+    for book in $BOOKS; do
         echo ""
         echo "--- 处理账簿: ${book} ---"
         python bip_print_final.py --book "$book" 2>&1 | tail -5
@@ -39,7 +43,7 @@ done
 
 echo ""
 echo "========== 最终统计 =========="
-for book in 金湾 茶溪 示例 园洲; do
+for book in $BOOKS; do
     count=$(ls output/bip_voucher_pdfs/${book}_*.pdf 2>/dev/null | wc -l)
     echo "$book: $count"
 done

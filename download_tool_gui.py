@@ -54,13 +54,8 @@ from download_payments import (
 )
 from logger import log_error
 
-# ── 项目/单据类型选项（中文展示 → 公司代码 / 来源名） ──
-PROJECT_OPTIONS = [
-    ("示例商业管理（90000）", "90000"),
-    ("茶溪（90002）", "90002"),
-    ("园洲（90003）", "90003"),
-    ("金湾（90001）", "90001"),
-]
+# ── 项目/单据类型选项（中文展示 → 公司代码 / 来源名），来自 config ──
+PROJECT_OPTIONS = list(config.PROJECT_OPTIONS)
 SOURCE_OPTIONS = [
     "差旅报销单",
     "业务招待报销单",

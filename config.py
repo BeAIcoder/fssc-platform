@@ -133,18 +133,97 @@ def log_operation_safe(operation: str, detail: str = "") -> None:
 # --- 公司代码映射 ---
 COMPANY_CODE_MAP_FILE = DATA_DIR / "company_codes.json"
 
-# --- 云南项目过滤 ---
-YUNNAN_KEYWORDS = os.getenv("YUNNAN_KEYWORDS", "云南,示例,曲靖,昆明,大理,丽江,版纳,保山,昭通,玉溪,普洱,临沧,文山,红河,德宏,楚雄,迪庆,怒江,西双版纳").split(",")
+# ══════════════════════════════════════════════════════════════════════
+#  业务档案（公司 / 账簿 / 关键词 / 公司代码）
+#  ──────────────────────────────────────────────────────────────────
+#  仓库内只保留脱敏示例值；本机真实业务名称放 local_business.json
+#  （.gitignore 排除，不入库）。加载顺序：
+#    1. 环境变量 FSSC_BUSINESS_EXAMPLE=1 → 强制示例值（单元测试用）
+#    2. local_business.json（模块同目录 / EXE 同级 / 当前工作目录）
+#    3. 内置示例值
+# ══════════════════════════════════════════════════════════════════════
+_EXAMPLE_BUSINESS: dict = {
+    "company_full": "示例商业管理有限公司",
+    "company_short": "示例",
+    "company_prefix": "示例",
+    "owner_payee": "某业主",
+    "buyer_keywords": ["示例", "某物业"],
+    "yunnan_keywords": [
+        "云南", "示例", "曲靖", "昆明", "大理", "丽江", "版纳", "保山",
+        "昭通", "玉溪", "普洱", "临沧", "文山", "红河", "德宏", "楚雄",
+        "迪庆", "怒江", "西双版纳",
+    ],
+    "books": [
+        ["金湾广场项目", "金湾"],
+        ["茶溪商业街项目", "茶溪"],
+        ["示例商业管理有限公司", "示例"],
+        ["园洲商务中心项目", "园洲"],
+    ],
+    "code_to_short": {"90001": "金湾", "90002": "茶溪", "90000": "示例", "90003": "园洲"},
+    "project_to_short": {
+        "金湾": "金湾", "茶溪": "茶溪", "示例商业": "示例",
+        "示例综合项目": "示例", "园洲": "园洲",
+    },
+    "company_code_map": {
+        "90001": "金湾", "90002": "茶溪", "90003": "园洲", "90000": "示例综合项目",
+    },
+    "project_names": ["示例综合项目", "茶溪", "金湾", "园洲"],
+    "project_keywords": [
+        ["示例综合项目", ["示例综合项目"]],
+        ["茶溪", ["茶溪"]],
+        ["金湾", ["金湾"]],
+        ["园洲", ["园洲"]],
+    ],
+    "project_options": [
+        ["示例商业管理（90000）", "90000"],
+        ["茶溪（90002）", "90002"],
+        ["园洲（90003）", "90003"],
+        ["金湾（90001）", "90001"],
+    ],
+}
+
+
+def _business_profile_candidates() -> list[Path]:
+    """local_business.json 候选位置（模块目录 / EXE 同级 / 当前目录）。"""
+    here = Path(__file__).resolve().parent
+    cands = [here / "local_business.json"]
+    if getattr(sys, "frozen", False):
+        cands.append(Path(sys.executable).resolve().parent / "local_business.json")
+    cands.append(Path.cwd() / "local_business.json")
+    out: list[Path] = []
+    for c in cands:
+        if c not in out:
+            out.append(c)
+    return out
+
+
+def _load_business_profile() -> tuple[dict, bool]:
+    """加载业务档案，返回 (档案字典, 是否示例模式)。"""
+    if os.getenv("FSSC_BUSINESS_EXAMPLE", "").strip().lower() in ("1", "true", "yes"):
+        return dict(_EXAMPLE_BUSINESS), True
+    import json
+    for f in _business_profile_candidates():
+        try:
+            if f.exists():
+                data = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    merged = dict(_EXAMPLE_BUSINESS)
+                    merged.update(data)
+                    log_operation_safe("加载业务档案", f"从 {f} 加载真实业务名称")
+                    return merged, False
+        except Exception as e:
+            log_operation_safe("加载业务档案", f"{f} 读取失败，继续: {e}")
+    return dict(_EXAMPLE_BUSINESS), True
+
+
+BUSINESS_PROFILE, BUSINESS_IS_EXAMPLE = _load_business_profile()
 
 
 def _load_company_code_map() -> dict[str, str]:
-    """从 JSON 文件加载公司代码映射，文件不存在则返回默认值。"""
-    default_map = {
-        "90001": "金湾",
-        "90002": "茶溪",
-        "90003": "园洲",
-        "90000": "示例综合项目",
-    }
+    """公司代码映射：优先业务档案，其次 company_codes.json，最后示例值。"""
+    profile_map = BUSINESS_PROFILE.get("company_code_map")
+    if profile_map:
+        return dict(profile_map)
     if COMPANY_CODE_MAP_FILE.exists():
         try:
             import json
@@ -154,42 +233,36 @@ def _load_company_code_map() -> dict[str, str]:
                 log_operation_safe("加载公司代码映射", f"从 {COMPANY_CODE_MAP_FILE} 加载 {len(data)} 条映射")
                 return data
         except Exception as e:
-            log_operation_safe("加载公司代码映射", f"文件读取失败，使用默认映射: {e}")
-    return default_map
+            log_operation_safe("加载公司代码映射", f"文件读取失败，使用示例映射: {e}")
+    return dict(_EXAMPLE_BUSINESS["company_code_map"])
 
 
-# --- 账簿映射（单一数据源，所有模块统一引用） ---
-# 账簿全称 → 简称
-BOOK_FULL_TO_SHORT: dict[str, str] = {
-    "金湾广场项目": "金湾",
-    "茶溪商业街项目": "茶溪",
-    "示例商业管理有限公司": "示例",
-    "园洲商务中心项目": "园洲",
-}
-# 简称 → 全称
-BOOK_SHORT_TO_FULL: dict[str, str] = {v: k for k, v in BOOK_FULL_TO_SHORT.items()}
-# 公司代码 → 简称
-CODE_TO_BOOK_SHORT: dict[str, str] = {
-    "90001": "金湾",
-    "90002": "茶溪",
-    "90000": "示例",
-    "90003": "园洲",
-}
-# 项目关键词 → 简称（用于从台账项目名匹配账簿）
-PROJECT_TO_BOOK_SHORT: dict[str, str] = {
-    "金湾": "金湾",
-    "茶溪": "茶溪",
-    "示例商业": "示例",
-    "示例综合项目": "示例",
-    "园洲": "园洲",
-}
+# --- 云南项目过滤 ---
+YUNNAN_KEYWORDS: list[str] = list(BUSINESS_PROFILE["yunnan_keywords"])
+
+# --- 账簿 / 公司 / 关键词映射（单一数据源：业务档案）---
+# 公司全称/简称/前缀、业主收款方关键词、本方购方关键词
+COMPANY_FULL_NAME: str = BUSINESS_PROFILE["company_full"]
+COMPANY_SHORT: str = BUSINESS_PROFILE["company_short"]
+COMPANY_PREFIX: str = BUSINESS_PROFILE["company_prefix"]
+OWNER_PAYEE: str = BUSINESS_PROFILE["owner_payee"]
+BUYER_KEYWORDS: tuple[str, ...] = tuple(BUSINESS_PROFILE["buyer_keywords"])
 # 全部账簿列表（全称, 简称）按顺序排列
-BOOKS: list[tuple[str, str]] = [
-    ("金湾广场项目", "金湾"),
-    ("茶溪商业街项目", "茶溪"),
-    ("示例商业管理有限公司", "示例"),
-    ("园洲商务中心项目", "园洲"),
+BOOKS: list[tuple[str, str]] = [tuple(x) for x in BUSINESS_PROFILE["books"]]
+# 账簿全称 → 简称 / 简称 → 全称
+BOOK_FULL_TO_SHORT: dict[str, str] = {f: s for f, s in BOOKS}
+BOOK_SHORT_TO_FULL: dict[str, str] = {s: f for f, s in BOOKS}
+# 公司代码 → 简称
+CODE_TO_BOOK_SHORT: dict[str, str] = dict(BUSINESS_PROFILE["code_to_short"])
+# 项目关键词 → 简称（用于从台账项目名匹配账簿）
+PROJECT_TO_BOOK_SHORT: dict[str, str] = dict(BUSINESS_PROFILE["project_to_short"])
+# 项目名（发票补录等项目归属识别）
+PROJECT_NAMES: tuple[str, ...] = tuple(BUSINESS_PROFILE["project_names"])
+PROJECT_KEYWORDS: list[tuple[str, list[str]]] = [
+    (n, list(k)) for n, k in BUSINESS_PROFILE["project_keywords"]
 ]
+# 下载工具项目下拉选项（中文展示, 公司代码）
+PROJECT_OPTIONS: list[tuple[str, str]] = [tuple(x) for x in BUSINESS_PROFILE["project_options"]]
 
 
 def is_yunnan_record(record: dict) -> bool:

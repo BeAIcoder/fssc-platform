@@ -107,7 +107,7 @@ def row_make_date(row: dict) -> str:
     return str(row.get(field, "")).strip()[:10]
 
 
-_PROJECT_NAMES = ("示例综合项目", "茶溪", "金湾", "园洲")
+_PROJECT_NAMES = config.PROJECT_NAMES
 
 
 def project_from_cost_center(cost_center: str) -> str:
@@ -128,16 +128,10 @@ def project_from_cost_center(cost_center: str) -> str:
     for name in _PROJECT_NAMES:
         if text.startswith(name):
             return name
-    # 成本中心写法多样（「茶溪项目-xx」「茶溪-xx」等），用项目核心词兜底
-    if ("茶溪" in text and "花街" in text) or ("茶溪" in text and "项目" in text) \
-            or text.startswith("茶溪"):
-        return "茶溪"
-    if "金湾" in text:
-        return "金湾"
-    if "园洲" in text:
-        return "园洲"
-    if "示例综合项目" in text:
-        return "示例综合项目"
+    # 成本中心写法多样（「茶溪项目-xx」「茶溪-xx」等），用项目关键词兜底
+    for name, keywords in config.PROJECT_KEYWORDS:
+        if any(kw in text for kw in keywords):
+            return name
     return ""
 
 

@@ -21,6 +21,8 @@
 版本: 1.0
 """
 
+import config
+
 # 付款单标题关键词（出现在页面首行时判定为付款单主体页）
 PAYMENT_TITLE_KEYWORDS = [
     "付款单", "合同付款单", "合同分摊付款单",
@@ -141,7 +143,9 @@ def classify_file(filename: str, doc_no: str, pdf_img_exts: set[str] | None = No
     # 银行回单
     if "回单" in name and name.endswith(".pdf"):
         return "RECEIPT"
-    if re.match(r"^201(15|34|35|40)CE", name) and name.endswith(".pdf"):
+    # 公司代码前缀回单（代码来自业务档案 config.COMPANY_CODE_MAP，不再硬编码）
+    _code_alt = "|".join(re.escape(str(c)) for c in config.COMPANY_CODE_MAP)
+    if _code_alt and re.match(r"^(?:" + _code_alt + r")CE", name) and name.endswith(".pdf"):
         return "RECEIPT"
 
     # 付款单（报销单审批表）——优先于审批流程判断
