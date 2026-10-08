@@ -1,0 +1,4 @@
+#!/bin/sh
+# 提交前脱敏扫描：跟踪文件若残留真实业务名称则拒绝提交。
+# 安装：git config core.hooksPath scripts/hooks
+python scripts/check_desensitize.py || exit 1
