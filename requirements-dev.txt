@@ -11,3 +11,7 @@ pytest-asyncio>=0.23
 # 代码质量（可选）
 # flake8>=6.0
 # mypy>=1.5
+
+# 静态检查（tests/test_input_vat_ledger.py 的 pyflakes 扫描测试依赖；
+# 未安装时该测试 importorskip 跳过，装上后实跑）
+pyflakes>=3.0

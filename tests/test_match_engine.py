@@ -311,11 +311,27 @@ class TestMatchOne:
         assert result.status == "no_pdf"
 
 
+def _sample_receipts_ready() -> bool:
+    """样例回单夹具是否就绪（掩码账号目录，dev/make_sample_receipts.py 生成）。
+
+    测试断言的是 _tmp_extract 下的掩码账号（bank_accounts.json 缺席时
+    BOC/CCB 真实回单映射为空账号，不参与断言），故门禁只看样例目录，
+    不再以 RECEIPT_DIR 直接子文件的真实回单为条件。
+    """
+    tmp = config.TMP_EXTRACT_DIR
+    if not tmp.exists():
+        return False
+    return any(
+        d.is_dir() and any(f.suffix.lower() == ".pdf" for f in d.iterdir())
+        for d in tmp.iterdir()
+    )
+
+
 class TestCollectPdfs:
     """收集回单PDF测试"""
 
-    @pytest.mark.skipif(not config.RECEIPT_DIR.exists() or not any(config.RECEIPT_DIR.glob("*.pdf")),
-                        reason="BankReceipt 回单PDF目录缺失")
+    @pytest.mark.skipif(not _sample_receipts_ready(),
+                        reason="BankReceipt 样例回单缺失（可运行 dev/make_sample_receipts.py 生成）")
     def test_collect_all_pdfs(self):
         """应收集到至少3个账号的PDF"""
         engine = WeightedMatchEngine()
@@ -327,8 +343,8 @@ class TestCollectPdfs:
         assert "6217000000000003" in pdfs
 
 
-@pytest.mark.skipif(not config.RECEIPT_DIR.exists() or not any(config.RECEIPT_DIR.glob("*.pdf")),
-                    reason="BankReceipt 回单PDF目录缺失")
+@pytest.mark.skipif(not _sample_receipts_ready(),
+                    reason="BankReceipt 样例回单缺失（可运行 dev/make_sample_receipts.py 生成）")
 class TestBuildIndex:
     """建索引测试"""
 

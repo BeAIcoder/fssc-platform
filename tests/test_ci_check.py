@@ -4,7 +4,7 @@
 - CheckResult 数据类
 - check_v2_guard（V1 存在/不存在）
 - check_truth_source（真相源存在/不存在）
-- check_key_numbers（数字一致/不一致）
+- check_key_numbers（真相源数字一致/不一致/缺失/未记录，只看首个=最新基线）
 - check_legacy_docs_marked（已标注/未标注）
 - run_all（汇总逻辑 + 退出码）
 """
@@ -76,48 +76,57 @@ def test_truth_source_fail_when_absent(tmp_path, monkeypatch):
 # ---- check_key_numbers ----
 
 def test_key_numbers_pass_when_consistent(tmp_path, monkeypatch):
-    """文档中 passed 数与实际一致时应 pass。"""
-    (tmp_path / "doc.md").write_text("# 报告\n\n实测 100 passed", encoding="utf-8")
+    """真相源中 passed 数与实际一致时应 pass。"""
+    (tmp_path / "当前进度.md").write_text("# 真相源\n\n实测 100 passed", encoding="utf-8")
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     r = ci_check.check_key_numbers(actual_tests=100)
     assert r.status == "pass"
 
 
 def test_key_numbers_warn_when_mismatch(tmp_path, monkeypatch):
-    """文档中 passed 数与实际不一致时应 warn。"""
-    (tmp_path / "old.md").write_text("# 旧报告\n\n实测 445 passed", encoding="utf-8")
+    """真相源中 passed 数与实际不一致时应 warn。"""
+    (tmp_path / "当前进度.md").write_text("# 真相源\n\n实测 445 passed", encoding="utf-8")
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     r = ci_check.check_key_numbers(actual_tests=496)
     assert r.status == "warn"
-    assert "445" in r.hints[0]
-    assert "496" in r.hints[0]
+    assert "445" in r.detail
+    assert "496" in r.detail
 
 
-def test_key_numbers_ignores_small_numbers(tmp_path, monkeypatch):
-    """小于 400 的 passed 数不检查（避免误报）。"""
-    (tmp_path / "doc.md").write_text("小测试 5 passed", encoding="utf-8")
+def test_key_numbers_ignores_historical_numbers(tmp_path, monkeypatch):
+    """真相源历史段落里的旧数字不影响判断——只取首个（最新的基线）。"""
+    (tmp_path / "当前进度.md").write_text(
+        "# 真相源\n实测 496 passed\n\n历史：445 passed / 1529 passed", encoding="utf-8"
+    )
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     r = ci_check.check_key_numbers(actual_tests=496)
     assert r.status == "pass"
 
 
+def test_key_numbers_warn_when_no_baseline_recorded(tmp_path, monkeypatch):
+    """小于 400 的 passed 数不算基线，未记录基线应 warn。"""
+    (tmp_path / "当前进度.md").write_text("小测试 5 passed", encoding="utf-8")
+    monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
+    r = ci_check.check_key_numbers(actual_tests=496)
+    assert r.status == "warn"
+    assert "未记录" in r.detail
+
+
 def test_key_numbers_warn_when_actual_none(tmp_path, monkeypatch):
     """无法获取实际测试数时 warn。"""
+    (tmp_path / "当前进度.md").write_text("实测 496 passed", encoding="utf-8")
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     r = ci_check.check_key_numbers(actual_tests=None)
     assert r.status == "warn"
     assert "无法获取" in r.detail
 
 
-def test_key_numbers_handles_multiple_mismatches(tmp_path, monkeypatch):
-    """多处不一致都应被收集。"""
-    (tmp_path / "a.md").write_text("445 passed")
-    (tmp_path / "b.md").write_text("484 passed")
-    (tmp_path / "c.md").write_text("496 passed")  # 一致的
+def test_key_numbers_warn_when_truth_source_missing(tmp_path, monkeypatch):
+    """真相源文件不存在时 warn（存在性由 check_truth_source 负责）。"""
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
     r = ci_check.check_key_numbers(actual_tests=496)
     assert r.status == "warn"
-    assert len(r.hints) == 2  # a 和 b 不一致
+    assert "不存在" in r.detail
 
 
 # ---- check_legacy_docs_marked ----
@@ -185,35 +194,14 @@ def test_check_pytest_fail(monkeypatch):
     assert r.status == "fail"
 
 
-# ---- _get_actual_test_count ----
-
-def test_get_actual_test_count_extracts_number(monkeypatch):
-    mock_result = MagicMock()
-    mock_result.stdout = "496 tests collected"
-    mock_result.returncode = 0
-    monkeypatch.setattr(ci_check.subprocess, "run", lambda *a, **kw: mock_result)
-    n = ci_check._get_actual_test_count()
-    assert n == 496
-
-
-def test_get_actual_test_count_returns_none_on_error(monkeypatch):
-    def raise_exc(*a, **kw):
-        raise Exception("boom")
-    monkeypatch.setattr(ci_check.subprocess, "run", raise_exc)
-    n = ci_check._get_actual_test_count()
-    assert n is None
-
-
 # ---- run_all ----
 
 def test_run_all_returns_0_when_all_pass(monkeypatch, tmp_path):
     """所有检查 pass 时返回 0。"""
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
-    (tmp_path / "当前进度.md").write_text("# 真相源", encoding="utf-8")
+    (tmp_path / "当前进度.md").write_text("# 真相源\n实测 100 passed", encoding="utf-8")
     monkeypatch.setattr(ci_check, "V1_MATCH_FILE", tmp_path / "no_such.json")
     monkeypatch.setattr(ci_check, "LEGACY_DOCS", [])
-    monkeypatch.setattr(ci_check, "_get_actual_test_count", lambda: 100)
-    # 所有 .md 文件数字一致
     monkeypatch.setattr(ci_check, "check_pytest", lambda skip: ci_check.CheckResult("pytest", "pass", "100 passed"))
     rc = ci_check.run_all(skip_test=True)
     assert rc == 0
@@ -227,7 +215,6 @@ def test_run_all_returns_1_when_v1_present(monkeypatch, tmp_path):
     fake_v1.write_text("{}")
     monkeypatch.setattr(ci_check, "V1_MATCH_FILE", fake_v1)
     monkeypatch.setattr(ci_check, "LEGACY_DOCS", [])
-    monkeypatch.setattr(ci_check, "_get_actual_test_count", lambda: 100)
     monkeypatch.setattr(ci_check, "check_pytest", lambda skip: ci_check.CheckResult("pytest", "pass"))
     rc = ci_check.run_all(skip_test=True)
     assert rc == 1
@@ -236,11 +223,9 @@ def test_run_all_returns_1_when_v1_present(monkeypatch, tmp_path):
 def test_run_all_warn_does_not_fail(monkeypatch, tmp_path):
     """只有 warn 没有 fail 时返回 0。"""
     monkeypatch.setattr(ci_check, "PROJECT_ROOT", tmp_path)
-    (tmp_path / "当前进度.md").write_text("# 真相源", encoding="utf-8")
-    (tmp_path / "old.md").write_text("445 passed")  # 数字不一致 → warn
+    (tmp_path / "当前进度.md").write_text("# 真相源\n445 passed")  # 数字不一致 → warn
     monkeypatch.setattr(ci_check, "V1_MATCH_FILE", tmp_path / "no_such.json")
     monkeypatch.setattr(ci_check, "LEGACY_DOCS", [])
-    monkeypatch.setattr(ci_check, "_get_actual_test_count", lambda: 496)
-    monkeypatch.setattr(ci_check, "check_pytest", lambda skip: ci_check.CheckResult("pytest", "pass"))
+    monkeypatch.setattr(ci_check, "check_pytest", lambda skip: ci_check.CheckResult("pytest", "pass", "496 passed"))
     rc = ci_check.run_all(skip_test=True)
     assert rc == 0  # warn 不影响退出码

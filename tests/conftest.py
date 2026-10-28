@@ -41,6 +41,17 @@ if not os.environ.get("FSSC_TEST_NO_ISOLATION"):
     os.environ["ENV_FILE"] = str(_test_env)
     os.environ["OUTPUT_DIR"] = str(_SESSION_TMP / "output")
     os.environ["LOG_DIR"] = str(_SESSION_TMP / "logs")
+    # 样例回单 fixtures（tests/fixtures/sample_receipts，掩码合成数据）复制进
+    # 会话临时目录——2026-10-01 加隔离后 TestCollectPdfs/TestBuildIndex 因
+    # RECEIPT_DIR 指向临时目录而一直静默跳过；复制后恢复实跑。
+    # 缺失时相应测试按 skipif 门禁自动跳过（可用 dev/make_sample_receipts.py 重建）。
+    _SRC_RECEIPTS = PROJECT_ROOT / "tests" / "fixtures" / "sample_receipts"
+    if _SRC_RECEIPTS.exists():
+        shutil.copytree(
+            _SRC_RECEIPTS,
+            _SESSION_TMP / "output" / "BankReceipt" / "_tmp_extract",
+            dirs_exist_ok=True,
+        )
 else:  # 调试模式：保留真实目录，不做会话清理
     _SESSION_TMP = None
 

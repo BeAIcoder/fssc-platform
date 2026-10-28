@@ -7,7 +7,10 @@
   1. pytest 全过（复用 run_platform.run_doctor）
   2. V2 护栏：output/bip_voucher_match.json (V1) 不存在
   3. 真相源文件存在：当前进度.md
-  4. 关键数字一致性：扫描 .md 中 "N passed" / "N 条"，与实际 pytest 数对比
+  4. 关键数字一致性：真相源头部首个 "N passed" 与本次 pytest 实跑 passed 对比
+     （2026-10-29 修正：此前用 pytest --co 的 collected 数对比文档的 passed 数，
+       口径差 skipped 数必报假 warn；且全量扫描历史文档会拿旧快照数字误报，
+       现只校验唯一真相源，其余 .md 按项目约定视为历史快照）
   5. 历史存档文档标注检查：已知历史文档前 10 行应含「历史存档」
 
 退出码：0 = 全部 pass；1 = 有 fail（warn 不影响退出码，但会打印）。
@@ -39,8 +42,8 @@ TRUTH_SOURCE = "当前进度.md"
 V1_MATCH_FILE = PROJECT_ROOT / "output" / "bip_voucher_match.json"
 
 # 这些文档是「历史快照/早期分析」，应在头部标注「历史存档」
+# （2026-10-29 移除 使用说明.md——它是现行四件套文档，非历史快照）
 LEGACY_DOCS = [
-    "使用说明.md",
     "全面功能分析.md",
     "项目可用度分析报告.md",
     "PROJECT_CHECK_REPORT.md",
@@ -120,59 +123,45 @@ def check_truth_source() -> CheckResult:
     return CheckResult("真相源文件存在", "pass", f"{TRUTH_SOURCE} 存在")
 
 
-# ── 检查 4：关键数字一致性 ──
-def _get_actual_test_count() -> int | None:
-    """快速跑 pytest --co 只收集不运行，拿测试总数。"""
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "pytest", "--co", "-q", "-p", "no:cacheprovider"],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        m = re.search(r"(\d+) tests collected", result.stdout)
-        if m:
-            return int(m.group(1))
-        # 兼容不同 pytest 版本的输出
-        m = re.search(r"(\d+) error", result.stdout)
-        if m:
-            return None  # 收集就报错，无法统计
-        # 尝试从 /N passed 提取
-        for line in result.stdout.splitlines():
-            m = re.match(r"(\d+)\s*$", line.strip())
-            if m:
-                return int(m.group(1))
-    except Exception:
-        pass
-    return None
-
-
+# ── 检查 4：关键数字一致性（只校验真相源，口径 = pytest 实跑 passed） ──
 def check_key_numbers(actual_tests: int | None) -> CheckResult:
-    """扫描 .md 中 'N passed' (N>=400) 与实际对比。"""
+    """真相源头部首个 "N passed" (N>=400) 应与本次 pytest 实跑 passed 一致。
+
+    其余 .md 文档按项目约定均为历史快照，其中的旧数字不参与校验。
+    """
+    truth = PROJECT_ROOT / TRUTH_SOURCE
     if actual_tests is None:
-        return CheckResult("关键数字一致性", "warn", "无法获取实际测试数，跳过数字校验")
+        return CheckResult(
+            "关键数字一致性", "warn",
+            "无法获取实际 passed 数（pytest 未运行或未输出摘要），跳过数字校验",
+        )
+    if not truth.exists():
+        return CheckResult(
+            "关键数字一致性", "warn",
+            f"真相源 {TRUTH_SOURCE} 不存在，无法校验数字（另见「真相源文件存在」检查）",
+        )
+    try:
+        content = truth.read_text(encoding="utf-8")
+    except Exception as exc:
+        return CheckResult("关键数字一致性", "warn", f"真相源读取失败：{exc}")
 
-    md_files = sorted(PROJECT_ROOT.glob("*.md"))
-    mismatches: list[str] = []
-    for md in md_files:
-        try:
-            content = md.read_text(encoding="utf-8")
-        except Exception:
-            continue
-        # 匹配 "445 passed" / "484 passed" 等
-        for m in re.finditer(r"(\d{3,})\s*passed", content):
-            n = int(m.group(1))
-            if n >= 400 and n != actual_tests:
-                mismatches.append(f"{md.name}: 写「{n} passed」，实际 {actual_tests}")
-
-    if not mismatches:
-        return CheckResult("关键数字一致性", "pass", f"所有 .md 中 passed 数与实际一致（{actual_tests}）")
-
+    m = re.search(r"(\d{3,})\s*passed", content)
+    if not m:
+        return CheckResult(
+            "关键数字一致性", "warn",
+            f"{TRUTH_SOURCE} 头部未记录 pytest passed 基线",
+            [f"建议在 {TRUTH_SOURCE} 头部「代码验证」行标注当前 passed 数"],
+        )
+    n = int(m.group(1))
+    if n == actual_tests:
+        return CheckResult(
+            "关键数字一致性", "pass",
+            f"{TRUTH_SOURCE} 记录 {n} passed，与实际一致",
+        )
     return CheckResult(
         "关键数字一致性", "warn",
-        f"发现 {len(mismatches)} 处 passed 数字不一致（实际 {actual_tests}）",
-        mismatches[:5] + (["..."] if len(mismatches) > 5 else []),
+        f"{TRUTH_SOURCE} 写「{n} passed」，实际 {actual_tests}",
+        [f"请更新 {TRUTH_SOURCE} 头部代码验证行，或核实测试数量变化"],
     )
 
 
@@ -210,14 +199,15 @@ def run_all(skip_test: bool = False) -> int:
     results.append(check_v2_guard())
     results.append(check_truth_source())
 
-    # 关键数字检查：用 --co 只收集不执行（快），即使 --no-test 也跑
-    actual_tests = _get_actual_test_count()
-    results.append(check_key_numbers(actual_tests))
+    # pytest 先跑（key_numbers 需要实跑 passed 口径；--no-test 时为 None）
+    pytest_result = check_pytest(skip=skip_test)
+    results.append(pytest_result)
+
+    m = re.search(r"(\d+) passed", pytest_result.detail)
+    actual_passed = int(m.group(1)) if m else None
+    results.append(check_key_numbers(actual_passed))
 
     results.append(check_legacy_docs_marked())
-
-    # pytest 放最后（最慢）
-    results.append(check_pytest(skip=skip_test))
 
     # 打印结果
     print(f"\n{'─'*60}")
