@@ -460,3 +460,210 @@ class TestHelpers:
         doc.close()
         records = parse_invoice_pdf(p)
         assert records and records[0]["invoice_no"] == "26000000000000000002"
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 2026-10-26 事故回归：项目P两张销项红字专票被当成进项、金额放大到 2.65e19
+#   1. 金额正则不认负号 → 红字票金额全丢
+#   2. 金额正则无位数上限 → 20 位发票号被当金额
+#   3. 「¥」与数字分属两个 word → 纯文本顺序解析必然失败，只能靠坐标
+#   4. 购销方按出现顺序配对 → 红字票判反，销项票混进进项台账
+# ══════════════════════════════════════════════════════════════════════
+
+from invoice_pdf_parser import validate_amounts  # noqa: E402
+
+#: 「¥ 与数字分离」的坏版式：文本顺序里 ¥ 后面跟的是日期年份和发票号码
+BROKEN_AMOUNT_TEXT = """电子发票（增值税专用发票）
+发票号码：26537000000208510352
+开票日期：2026年10月15日
+购
+买
+方
+信
+息
+名称：示例商业管理有限公司
+统一社会信用代码/纳税人识别号：9100000000000000QB
+销
+售
+方
+信
+息
+名称：某供应商有限公司
+统一社会信用代码/纳税人识别号：91000000000000009X
+合
+计
+价税合计（大写）
+（小写）
+¥
+2026年10月15日
+¥
+26537000000208510352
+"""
+
+#: 不征税普票：票面只有一个金额、没有税额列
+TAX_FREE_TEXT = """电子发票（普通发票）
+发票号码：26327000001751748641
+开票日期：2026年10月09日
+购
+买
+方
+信
+息
+名称：示例商业管理有限公司
+统一社会信用代码/纳税人识别号：9100000000000000QB
+销
+售
+方
+信
+息
+名称：某超市有限公司
+统一社会信用代码/纳税人识别号：91321111MA1Q37PU25
+项目名称
+*生产生活服务*工作餐费
+8475.00
+不征税
+合
+计
+¥8475.00
+价税合计（大写）
+（小写）
+¥8475.00
+"""
+
+
+def _build_red_invoice_pdf(path):
+    """构造一张数电「红字专票」版式 PDF（坐标取自 2026-10-26 真实票）。
+
+    关键点：三个「¥」先插入（因此文本顺序里它们挤在最前面，后面跟的是
+    标签文字而不是数字），金额数字块随后单独插入。这与真实红字票的文字
+    层顺序一致——纯文本解析取不到任何金额，必须靠坐标。
+    """
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page(width=700, height=400)
+
+    def put(x, y, s, size=9):
+        page.insert_text((x, y), s, fontsize=size, fontname="china-s")
+
+    # 1) 先放「¥」符号（脱离数字，制造真实票的文字顺序）
+    for x, y in ((398, 260), (540, 260), (441, 277)):
+        put(x, y, "¥")
+    # 2) 再放其余内容
+    put(160, 30, "电子发票（增值税专用发票）", 12)
+    put(400, 30, "发票号码：")
+    put(400, 48, "开票日期：")
+    put(470, 30, "26537000000208510351")
+    put(470, 48, "2026年10月15日")
+    for i, ch in enumerate("购买方信息"):
+        put(17, 95 + i * 10, ch)
+    for i, ch in enumerate("销售方信息"):
+        put(302, 95 + i * 10, ch)
+    put(33, 96, "名称：")
+    put(318, 96, "名称：")
+    # 购买方（左栏）= 供应商；销售方（右栏）= 本方公司 → 销项
+    put(57, 96, "某供应商有限公司")
+    put(340, 96, "示例商业管理有限公司")
+    put(33, 126, "统一社会信用代码/纳税人识别号：")
+    put(317, 126, "统一社会信用代码/纳税人识别号：")
+    put(153, 123, "91000000000000009X")
+    put(438, 123, "9100000000000000QB")
+    put(58, 262, "合")
+    put(104, 262, "计")
+    put(48, 280, "价税合计（大写）")
+    put(407, 280, "（小写）")
+    # 合计行：金额列在左、税额列在右；两值均为负数
+    put(404, 260, "-17716.28")
+    put(546, 260, "-1594.47")
+    put(447, 277, "-19310.75")
+    put(13, 162, "*经营租赁*固定租金")
+    put(473, 162, "9%")
+    put(340, 162, "388125.58")     # 单价：不得被当成金额
+    doc.save(str(path))
+    doc.close()
+
+
+class TestRedInvoiceLayout:
+    """红字专票：坐标解析金额 + 版式判定购销方方向。"""
+
+    def test_amounts_are_negative(self, tmp_path):
+        p = tmp_path / "red.pdf"
+        _build_red_invoice_pdf(p)
+        rec = parse_invoice_pdf(p)[0]
+        assert rec["amount_total"] == pytest.approx(-19310.75)
+        assert rec["amount_tax"] == pytest.approx(-1594.47)
+        assert rec["amount_no_tax"] == pytest.approx(-17716.28)
+
+    def test_seller_is_own_company_so_direction_out(self, tmp_path):
+        p = tmp_path / "red.pdf"
+        _build_red_invoice_pdf(p)
+        rec = parse_invoice_pdf(p)[0]
+        assert rec["seller_name"] == "示例商业管理有限公司"
+        assert rec["buyer_name"] == "某供应商有限公司"
+        assert rec["direction"] == "out"
+
+    def test_unit_price_not_taken_as_amount(self, tmp_path):
+        p = tmp_path / "red.pdf"
+        _build_red_invoice_pdf(p)
+        rec = parse_invoice_pdf(p)[0]
+        assert rec["amount_total"] != pytest.approx(388125.58)
+
+
+class TestAmountGuards:
+    """20 位发票号码 / 开票日期年份 不得被识别为金额。"""
+
+    def test_invoice_no_not_amount(self):
+        rec = parse_invoice_text(BROKEN_AMOUNT_TEXT)
+        assert rec["amount_total"] is None
+
+    def test_date_year_not_amount(self):
+        rec = parse_invoice_text(BROKEN_AMOUNT_TEXT)
+        assert rec["amount_total"] != pytest.approx(2026.00)
+
+    def test_validate_rejects_huge_amount(self):
+        ok, reason = validate_amounts({
+            "amount_total": 2.653700000020851e19,
+            "amount_tax": 1.5020943396344668e18,
+            "amount_no_tax": 2.503490566057446e19,
+        })
+        assert not ok
+        assert "金额异常" in reason
+
+    def test_validate_rejects_sum_mismatch(self):
+        ok, reason = validate_amounts({
+            "amount_total": 100.0, "amount_tax": 10.0, "amount_no_tax": 50.0})
+        assert not ok
+        assert "价税合计" in reason
+
+    def test_validate_rejects_sign_mismatch(self):
+        ok, reason = validate_amounts({
+            "amount_total": 100.0, "amount_tax": -10.0, "amount_no_tax": 110.0})
+        assert not ok
+        assert "正负号" in reason
+
+    def test_validate_accepts_normal(self):
+        ok, _ = validate_amounts({
+            "amount_total": 16732.10, "amount_tax": 1381.55,
+            "amount_no_tax": 15350.55})
+        assert ok
+
+    def test_validate_rejects_missing_amount(self):
+        ok, reason = validate_amounts({"amount_total": None})
+        assert not ok
+        assert "无票面金额" in reason
+
+
+class TestTaxFreeInvoice:
+    """不征税/免税发票：税额 0、不含税 = 含税合计（旧实现落成 0）。"""
+
+    def test_amounts(self):
+        rec = parse_invoice_text(TAX_FREE_TEXT)
+        assert rec["amount_total"] == pytest.approx(8475.00)
+        assert rec["amount_tax"] == pytest.approx(0.0)
+        assert rec["amount_no_tax"] == pytest.approx(8475.00)
+        assert rec["tax_rate"] == "不征税"
+
+    def test_validate_accepts(self):
+        rec = parse_invoice_text(TAX_FREE_TEXT)
+        ok, _ = validate_amounts(rec)
+        assert ok

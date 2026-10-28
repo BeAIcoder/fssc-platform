@@ -329,3 +329,223 @@ class TestMergeBundle:
     def test_empty_sections(self, tmp_path):
         ok, _, actual = merge_invoice_bundle([], tmp_path / "none.pdf", ["封面"])
         assert not ok and actual == ""
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 2026-10-26 事故回归：销项红字票混进进项台账 / 天量金额进汇总 /
+#                      不可抵发票备注空白 / 打印册重复页
+# ══════════════════════════════════════════════════════════════════════
+
+from input_vat_ledger import (  # noqa: E402
+    InputVatLedger,
+    _ledger_row_for,
+    _period_label,
+)
+
+
+def _inv(**kw) -> dict:
+    base = {
+        "invoice_no": "", "invoice_date": "2026-10-15", "seller_name": "",
+        "buyer_name": "", "invoice_type": "电子发票（增值税专用发票）",
+        "tax_rate": "9%", "amount_total": None, "amount_tax": None,
+        "amount_no_tax": None, "direction": "in", "deductible": True,
+        "deductible_reason": "专用发票", "project": "项目P",
+        "business_source": "付款单", "source_doc_no": "X", "remark": "",
+    }
+    base.update(kw)
+    return base
+
+
+class TestOutputInvoiceGate:
+    """销售方=本方公司（销项发票）不得进进项台账。"""
+
+    @pytest.fixture()
+    def ledger(self, tmp_path):
+        return InputVatLedger(bm=None, date_start="2026-10-01", date_end="",
+                              output_dir=tmp_path, include_all=True)
+
+    def test_output_invoice_excluded(self, ledger):
+        red = _inv(invoice_no="26537000000208510351",
+                   seller_name="示例商业管理有限公司",
+                   buyer_name="某供应商有限公司",
+                   amount_total=-19310.75, amount_tax=-1594.47,
+                   amount_no_tax=-17716.28, direction="out")
+        rep = ledger.finalize([], [red], [])
+        assert rep["invoice_count"] == 0
+        assert len(rep["dropped_output_invoices"]) == 1
+        assert rep["dropped_output_invoices"][0]["invoice_no"] == "26537000000208510351"
+        assert rep["total_amount"] == pytest.approx(0.0)
+
+    def test_input_invoice_kept(self, ledger):
+        ok = _inv(invoice_no="26537000000000000001",
+                  seller_name="某供应商有限公司",
+                  amount_total=1060.00, amount_tax=60.00,
+                  amount_no_tax=1000.00, direction="in")
+        rep = ledger.finalize([], [ok], [])
+        assert rep["invoice_count"] == 1
+        assert rep["total_amount"] == pytest.approx(1060.00)
+
+    def test_negative_input_red_invoice_kept_as_negative(self, ledger):
+        """进项红字票（购方=本方）按票面负数入账，抵扣期冲减。"""
+        red_in = _inv(invoice_no="26537000000000000002",
+                      seller_name="某供应商有限公司",
+                      amount_total=-1060.00, amount_tax=-60.00,
+                      amount_no_tax=-1000.00, direction="in")
+        rep = ledger.finalize([], [red_in], [])
+        assert rep["invoice_count"] == 1
+        assert rep["total_amount"] == pytest.approx(-1060.00)
+        assert rep["deduct_tax_total"] == pytest.approx(-60.00)
+
+
+class TestInvalidAmountGate:
+    """金额合理性校验不通过的记录不得进台账/汇总。"""
+
+    @pytest.fixture()
+    def ledger(self, tmp_path):
+        return InputVatLedger(bm=None, date_start="2026-10-01", date_end="",
+                              output_dir=tmp_path, include_all=True)
+
+    def test_huge_amount_blocked(self, ledger):
+        bad = _inv(invoice_no="1", seller_name="某供应商有限公司",
+                   amount_total=2.653700000020851e19,
+                   amount_tax=1.5020943396344668e18,
+                   amount_no_tax=2.503490566057446e19)
+        rep = ledger.finalize([], [bad], [])
+        assert rep["invoice_count"] == 0
+        assert len(rep["dropped_invalid_invoices"]) == 1
+        assert "金额异常" in rep["dropped_invalid_invoices"][0]["reason"]
+
+    def test_sum_mismatch_blocked(self, ledger):
+        bad = _inv(invoice_no="2", seller_name="某供应商有限公司",
+                   amount_total=100.0, amount_tax=10.0, amount_no_tax=50.0)
+        rep = ledger.finalize([], [bad], [])
+        assert rep["invoice_count"] == 0
+        assert "价税合计" in rep["dropped_invalid_invoices"][0]["reason"]
+
+    def test_missing_amount_blocked(self, ledger):
+        bad = _inv(invoice_no="3", seller_name="某供应商有限公司")
+        rep = ledger.finalize([], [bad], [])
+        assert rep["invoice_count"] == 0
+        assert "无票面金额" in rep["dropped_invalid_invoices"][0]["reason"]
+
+
+class TestLedgerRowRemark:
+    """备注列：不可抵要写原因，红字要写冲减，兑现 GUI 勾选项承诺。"""
+
+    def test_non_deductible_has_reason(self):
+        row = _ledger_row_for(_inv(
+            invoice_no="9", amount_total=8985.00, amount_tax=88.96,
+            amount_no_tax=8896.04, deductible=False,
+            deductible_reason="非专用发票且非运输"), 1)
+        assert "不可抵扣" in row["remark"]
+        assert "非专用发票且非运输" in row["remark"]
+
+    def test_deductible_has_basis(self):
+        row = _ledger_row_for(_inv(
+            invoice_no="10", amount_total=96.00, amount_tax=11.04,
+            amount_no_tax=84.96), 1)
+        assert "可抵扣依据" in row["remark"]
+
+    def test_negative_marks_red_invoice(self):
+        row = _ledger_row_for(_inv(
+            invoice_no="11", amount_total=-1060.00, amount_tax=-60.00,
+            amount_no_tax=-1000.00), 1)
+        assert "红字发票" in row["remark"]
+
+    def test_tax_free_no_tax_is_not_zero(self):
+        row = _ledger_row_for(_inv(
+            invoice_no="12", amount_total=8475.00, amount_tax=0.0,
+            amount_no_tax=8475.00, deductible=False,
+            deductible_reason="非专用发票且非运输"), 1)
+        assert row["amount_no_tax"] == pytest.approx(8475.00)
+
+
+class TestMergeBundlePageRange:
+    """打印册按 page_no 只合并该页，避免多页合订附件重复打印。"""
+
+    def test_single_page_selected(self, tmp_path):
+        import fitz
+        src = tmp_path / "two_pages.pdf"
+        doc = fitz.open()
+        for i in (1, 2):
+            page = doc.new_page()
+            page.insert_text((40, 60), f"page{i}", fontsize=10)
+        doc.save(str(src))
+        doc.close()
+
+        out = tmp_path / "bundle.pdf"
+        ok, pages, path = merge_invoice_bundle(
+            [("节一", [("书签A", src, 1), ("书签B", src, 2)])],
+            out, ["封面"])
+        assert ok
+        # 封面 1 页 + 分隔页 1 页 + 两张票各 1 页
+        assert pages == 4
+        assert Path(path).exists()
+
+    def test_whole_file_when_no_page_no(self, tmp_path):
+        import fitz
+        src = tmp_path / "two_pages.pdf"
+        doc = fitz.open()
+        for _ in (1, 2):
+            doc.new_page()
+        doc.save(str(src))
+        doc.close()
+        out = tmp_path / "bundle2.pdf"
+        ok, pages, _ = merge_invoice_bundle(
+            [("节一", [("书签A", src)])], out, ["封面"])
+        assert ok
+        assert pages == 4
+
+
+class TestMergeRecordPassthrough:
+    """merge_invoice_record 必须透传 direction / page_no（旧实现丢了）。"""
+
+    def test_direction_and_page_no(self):
+        rec = merge_invoice_record(
+            {"invoice_no": "1", "amount_total": -19310.75,
+             "amount_tax": -1594.47, "amount_no_tax": -17716.28,
+             "direction": "out", "page_no": 2, "confidence": "high"}, None, None)
+        assert rec["direction"] == "out"
+        assert rec["page_no"] == 2
+
+
+class TestPeriodLabel:
+    def test_month_label(self):
+        assert _period_label("2026-10-01") == "2026年10月结账"
+
+    def test_fallback(self):
+        assert _period_label("") == "当期结账"
+
+
+class TestStaticUndefinedNames:
+    """静态检查：模块内不得引用未定义名字。
+
+    2026-10-26 事故（P0-6）：`_pool_rows_fast` 里写了 `_RAW_DATE_FIELDS`
+    （真实名是 `RAW_DATE_FIELDS`），NameError 被 per-source 的 except 吞掉，
+    7 个业务来源全部静默失败 → 台账变成 0 张发票。
+    单测跑不到浏览器链路，故用 pyflakes 兜住这类低级但致命的拼写错误。
+    """
+
+    @staticmethod
+    def _undefined_names(path: Path) -> list[str]:
+        pyflakes = pytest.importorskip("pyflakes.api")
+        report = pytest.importorskip("pyflakes.reporter")
+        import io
+
+        out, err = io.StringIO(), io.StringIO()
+        rep = report.Reporter(out, err)
+        pyflakes.checkPath(str(path), rep)
+        text = out.getvalue() + err.getvalue()
+        return [ln for ln in text.splitlines()
+                if "undefined name" in ln or "undefined local" in ln]
+
+    @pytest.mark.parametrize("filename", [
+        "input_vat_ledger.py",
+        "invoice_pdf_parser.py",
+        "config.py",
+    ])
+    def test_no_undefined_names(self, filename):
+        target = Path(__file__).resolve().parent.parent / filename
+        assert target.exists(), f"{filename} 不存在"
+        problems = self._undefined_names(target)
+        assert not problems, "存在未定义名字：\n" + "\n".join(problems)

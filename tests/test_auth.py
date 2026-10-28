@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from auth import AuthManager
+from auth import AuthManager, CAPTCHA_REFRESH
 from ui_selectors import SELECTORS
 
 
@@ -395,3 +395,215 @@ class TestAuthClickLoginButton:
         assert result is False
         # 验证尝试了所有选择器
         assert mock_safe_click.call_count == len(SELECTORS["AUTH"]["login_button"])
+
+
+# ---------------------------------------------------------------------------
+# 验证码截图 / 换一张 / OCR 重试
+# ---------------------------------------------------------------------------
+
+
+class TestAuthCaptchaCapture:
+    """验证码优先截取页面已显示的图片，避免 HTTP GET 轮换服务端验证码。"""
+
+    @pytest.mark.asyncio
+    async def test_element_screenshot_avoids_http_refresh(self, auth, mock_page):
+        img = mock_page.locator()
+        img.evaluate = AsyncMock(return_value=True)
+        img.screenshot = AsyncMock(return_value=b"\x89PNG-data")
+
+        with patch.object(auth, "_fetch_captcha_image", new_callable=AsyncMock) as fetch:
+            data = await auth._capture_captcha_image(mock_page, "/signup/captcha.jpg")
+
+        assert data == b"\x89PNG-data"
+        fetch.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_http_when_screenshot_fails(self, auth, mock_page):
+        img = mock_page.locator()
+        img.evaluate = AsyncMock(return_value=True)
+        img.screenshot = AsyncMock(side_effect=RuntimeError("capture failed"))
+
+        with patch.object(
+            auth, "_fetch_captcha_image", new_callable=AsyncMock,
+            return_value=b"http-bytes",
+        ) as fetch:
+            data = await auth._capture_captcha_image(mock_page, "/captcha.jpg")
+
+        assert data == b"http-bytes"
+        fetch.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_falls_back_when_image_not_loaded(self, auth, mock_page):
+        img = mock_page.locator()
+        img.evaluate = AsyncMock(return_value=False)
+        img.screenshot = AsyncMock(return_value=b"should-not-be-used")
+
+        with patch.object(
+            auth, "_fetch_captcha_image", new_callable=AsyncMock,
+            return_value=b"http",
+        ) as fetch:
+            data = await auth._capture_captcha_image(mock_page, "/captcha.jpg")
+
+        assert data == b"http"
+        fetch.assert_awaited_once()
+        img.screenshot.assert_not_awaited()
+
+
+class TestAuthCaptchaRefresh:
+    """验证码手动输入：换一张哨兵与取消语义。"""
+
+    @pytest.mark.asyncio
+    async def test_refresh_sentinel_reexecutes_handler(self, auth, mock_page):
+        handler = MagicMock(side_effect=[CAPTCHA_REFRESH, "AB12"])
+        auth._captcha_handler = handler
+        mock_page.locator().is_visible = AsyncMock(return_value=True)
+        mock_page.locator().get_attribute = AsyncMock(return_value="/captcha.jpg")
+
+        with patch.object(
+            auth, "_capture_captcha_image", new_callable=AsyncMock,
+            return_value=b"png",
+        ), patch.object(
+            auth, "_refresh_captcha", new_callable=AsyncMock, return_value=True,
+        ) as refresh, patch.object(
+            auth, "_fill_captcha_input", new_callable=AsyncMock, return_value=True,
+        ) as fill, patch("auth.config.UI_RENDER_WAIT", 0):
+            result = await auth._fill_captcha_if_present(mock_page)
+
+        assert result is True
+        assert auth._captcha_present is True
+        assert handler.call_count == 2
+        refresh.assert_awaited_once()
+        fill.assert_awaited_once_with(mock_page, "AB12")
+
+    @pytest.mark.asyncio
+    async def test_cancel_sets_state_and_error(self, auth, mock_page):
+        auth._captcha_handler = lambda _b: None
+        mock_page.locator().is_visible = AsyncMock(return_value=True)
+        mock_page.locator().get_attribute = AsyncMock(return_value="/captcha.jpg")
+
+        with patch.object(
+            auth, "_capture_captcha_image", new_callable=AsyncMock,
+            return_value=b"png",
+        ):
+            result = await auth._fill_captcha_if_present(mock_page)
+
+        assert result is False
+        assert auth._captcha_cancelled is True
+        assert auth.last_error == "已取消验证码输入"
+
+    @pytest.mark.asyncio
+    async def test_ocr_refreshes_and_retries(self, auth, mock_page):
+        mock_page.locator().is_visible = AsyncMock(return_value=True)
+        mock_page.locator().get_attribute = AsyncMock(return_value="/captcha.jpg")
+
+        with patch.object(
+            auth, "_capture_captcha_image", new_callable=AsyncMock,
+            return_value=b"png",
+        ), patch.object(
+            auth, "_ocr_captcha", new_callable=AsyncMock,
+            side_effect=["", "OK"],
+        ), patch.object(
+            auth, "_refresh_captcha", new_callable=AsyncMock, return_value=True,
+        ) as refresh, patch.object(
+            auth, "_fill_captcha_input", new_callable=AsyncMock, return_value=True,
+        ) as fill, patch("auth.config.UI_RENDER_WAIT", 0):
+            result = await auth._fill_captcha_if_present(mock_page)
+
+        assert result is True
+        refresh.assert_awaited_once()
+        fill.assert_awaited_once_with(mock_page, "OK")
+
+
+# ---------------------------------------------------------------------------
+# 登录错误透传 / 不盲目重试 / 截图异常不掩盖真实原因
+# ---------------------------------------------------------------------------
+
+
+def _patch_login_flow(auth, error_msg="", wait_result=None, safe_click_mock=None):
+    """返回一组 patch 上下文，模拟表单填写成功与指定登录结果。"""
+    if wait_result is None:
+        wait_result = (False, error_msg)
+    return [
+        patch("auth.wait_for_element", new_callable=AsyncMock, return_value=True),
+        patch("auth.safe_click", new_callable=AsyncMock, return_value=True),
+        patch.object(auth, "_robust_fill", new_callable=AsyncMock, return_value=True),
+        patch.object(auth, "_fill_captcha_if_present", new_callable=AsyncMock, return_value=True),
+        patch.object(auth, "_clear_remember_cookies", new_callable=AsyncMock),
+        patch.object(auth, "_direct_set_credentials", new_callable=AsyncMock),
+        patch.object(auth, "_get_login_error_text", new_callable=AsyncMock, return_value=""),
+        patch.object(
+            auth, "_wait_for_login_result", new_callable=AsyncMock,
+            return_value=wait_result,
+        ),
+    ]
+
+
+class TestAuthLoginErrorReporting:
+    @pytest.mark.asyncio
+    async def test_generic_auth_error_not_retried_and_saved(self, auth, mock_page):
+        """"用户名或密码错误"不自动重试（防止触发临时锁定），并记录原文。"""
+        mock_page.url = "http://portal.example.com:8080/signup/login"
+        patches = _patch_login_flow(auth, error_msg="用户名或密码错误。")
+        with patches[0], patches[1] as click, patches[2], patches[3], \
+                patches[4], patches[5], patches[6], patches[7]:
+            result = await auth.login(max_retries=3)
+
+        assert result is False
+        assert auth.last_error == "用户名或密码错误。"
+        assert click.await_count == 1  # 只提交一次
+
+    @pytest.mark.asyncio
+    async def test_screenshot_failure_does_not_mask_real_error(self, auth, mock_page):
+        mock_page.url = "http://portal.example.com:8080/signup/login"
+        auth._bm.take_screenshot = AsyncMock(side_effect=RuntimeError("font timeout"))
+        patches = _patch_login_flow(auth, error_msg="用户名或密码错误。")
+        with patches[0], patches[1], patches[2], patches[3], \
+                patches[4], patches[5], patches[6], patches[7]:
+            result = await auth.login()
+
+        assert result is False
+        assert auth.last_error == "用户名或密码错误。"
+
+    @pytest.mark.asyncio
+    async def test_captcha_cancel_aborts_before_submit(self, auth, mock_page):
+        mock_page.url = "http://portal.example.com:8080/signup/login"
+
+        async def cancel_captcha(_page):
+            auth._captcha_cancelled = True
+            auth.last_error = "已取消验证码输入"
+            return False
+
+        patches = _patch_login_flow(auth)
+        patches[3] = patch.object(auth, "_fill_captcha_if_present", new=cancel_captcha)
+        with patches[0], patches[1] as click, patches[2], patches[3], \
+                patches[4], patches[5], patches[6], patches[7]:
+            result = await auth.login()
+
+        assert result is False
+        assert auth.last_error == "已取消验证码输入"
+        click.assert_not_awaited()  # 用户取消后不再提交表单
+
+
+class TestAuthWaitForLoginResult:
+    @pytest.mark.asyncio
+    async def test_leaving_login_page_is_success(self, auth, mock_page):
+        mock_page.url = "http://portal.example.com/portal/index.jsp"
+        result = await auth._wait_for_login_result(mock_page)
+        assert result == (True, "")
+
+    @pytest.mark.asyncio
+    async def test_stale_error_ignored_until_new_error(self, auth, mock_page):
+        """点击前的旧错误不能被当成本次登录结果。"""
+        mock_page.url = "http://portal.example.com:8080/signup/login"
+        mock_page.locator().is_visible = AsyncMock(return_value=True)
+        mock_page.locator().inner_text = AsyncMock(side_effect=["旧错误", "新错误"])
+
+        with patch.object(auth, "_has_success_indicator", new_callable=AsyncMock,
+                          return_value=False), \
+                patch("auth.config.UI_SHORT_WAIT", 0):
+            success, message = await auth._wait_for_login_result(
+                mock_page, previous_error="旧错误"
+            )
+
+        assert success is False
+        assert message == "新错误"

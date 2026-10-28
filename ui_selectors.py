@@ -122,16 +122,19 @@ SELECTORS: Dict[str, Dict[str, List[str]]] = {
             '[class*="error"]',
         ],
         # 登录成功标识
+        # 注意：不要包含 .header / #header / [class*='home'] 等页头选择器——
+        # SSO 登录页自身也有可见页头，会把"仍在登录页"误判为登录成功。
+        # 登录结果的首要判据是 URL 是否离开登录页，这里仅作辅助。
         "success_indicator": [
             "nav",
             "[class*='menu']",
             "[class*='sidebar']",
             "[class*='dashboard']",
-            "[class*='home']",
+            "[class*='user-info']",
+            "[class*='avatar']",
             ".el-menu",
             ".ant-menu",
-            "#header",
-            ".header",
+            ".el-dropdown",
         ],
     },
 

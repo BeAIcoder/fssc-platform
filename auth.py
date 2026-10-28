@@ -25,6 +25,26 @@ FSSC_URL = config.FSSC_URL
 USERNAME = config.USERNAME
 PASSWORD = config.PASSWORD
 
+# GUI 验证码弹窗"换一张"的哨兵返回值。
+# 使用控制字符包裹，正常验证码（字母数字）不可能与之相等。
+CAPTCHA_REFRESH = "\x00REFRESH\x00"
+
+# 可安全重试的站点提示（验证码/必填项问题）。
+# 账号或密码类错误绝不自动重试，避免连续失败触发账号临时锁定。
+_RETRYABLE_LOGIN_ERRORS = ("验证码", "请输入信息", "请输入", "不能为空")
+
+# 验证码元素截图不可用时，最多自动刷新 OCR 的次数
+_CAPTCHA_OCR_ATTEMPTS = 3
+# GUI 手动输入时允许用户连续"换一张"的次数
+_CAPTCHA_REFRESH_LIMIT = 6
+
+# 登录页上与登录结果无关、需忽略的错误文本（浏览器 Cookie 警告等）
+_IGNORED_ERROR_FRAGMENTS = (
+    "cookies disabled",
+    "does not accept cookies",
+    "single sign on will not work",
+)
+
 
 class AuthManager:
     """管理财务共享平台的登录认证。"""
@@ -43,7 +63,8 @@ class AuthManager:
             username: 登录用户名，为 None 时使用 config.USERNAME（.env）。
             password: 登录密码，为 None 时使用 config.PASSWORD（.env）。
             captcha_handler: 验证码处理回调，签名 `(image_bytes: bytes) -> str | None`，
-                接收验证码图片字节、返回用户输入的验证码（None 表示放弃/刷新）。
+                接收验证码图片字节、返回用户输入的验证码（None 表示放弃，
+                CAPTCHA_REFRESH 表示换一张）。
                 为 None 时使用 ddddocr 自动识别（CLI 默认行为）。
         """
         self._bm = browser_manager
@@ -51,20 +72,39 @@ class AuthManager:
         self._password = password if password is not None else PASSWORD
         self._captcha_handler = captcha_handler
 
+        # 最近一次登录失败的原始原因，供 GUI 展示（不再一律提示"检查密码"）
+        self.last_error: str = ""
+        # 验证码处理状态：区分"页面无验证码"与"用户取消/处理失败"
+        self._captcha_present: bool = False
+        self._captcha_cancelled: bool = False
+        self._captcha_failed: bool = False
+
     async def login(self, max_retries: int = 3) -> bool:
         """执行自动登录流程，支持验证码错误时重试。
 
-        导航至门户地址（会重定向到 SSO 登录页面
-        SSO 登录页面），
+        导航至门户地址（会重定向到 SSO 登录页面），
         填写用户名密码并点击登录按钮，等待登录成功的标识出现。
 
+        注意：本站点对"验证码错误"和"账号/密码错误"统一返回
+        "用户名或密码错误。"，因此拿到该提示时不会自动重试，
+        避免连续失败触发账号临时锁定。
+
         Args:
-            max_retries: 验证码识别失败时的最大重试次数。
+            max_retries: 验证码/必填项问题时的最大尝试次数。
 
         Returns:
-            登录是否成功。
+            登录是否成功。失败原因记录在 ``last_error`` 中。
         """
-        log_operation("开始登录", f"URL: {PORTAL_URL}")
+        self.last_error = ""
+        self._captcha_present = False
+        self._captcha_cancelled = False
+        self._captcha_failed = False
+        log_operation("开始登录", f"URL: {PORTAL_URL}, 用户名: {self._username}")
+        log_debug(
+            "登录参数",
+            f"密码长度={len(self._password or '')}, "
+            f"验证码方式={'手动输入' if self._captcha_handler else 'OCR'}",
+        )
         try:
             page = await self._bm.get_page()
 
@@ -82,8 +122,9 @@ class AuthManager:
             # 等待登录表单出现
             login_form_found = await self._wait_for_login_form(page)
             if not login_form_found:
-                log_error("登录失败", "未找到登录表单")
-                await self._bm.take_screenshot("login_form_not_found")
+                self.last_error = "未找到登录表单（页面结构可能已变化）"
+                log_error("登录失败", self.last_error)
+                await self._safe_screenshot("login_form_not_found")
                 return False
 
             # 确保选中"用户名"登录方式（部分页面默认手机号）
@@ -92,13 +133,15 @@ class AuthManager:
             # 填写用户名
             username_filled = await self._fill_username(page)
             if not username_filled:
-                log_error("登录失败", "无法填写用户名")
+                self.last_error = "无法填写用户名"
+                log_error("登录失败", self.last_error)
                 return False
 
             # 填写密码
             password_filled = await self._fill_password(page)
             if not password_filled:
-                log_error("登录失败", "无法填写密码")
+                self.last_error = "无法填写密码"
+                log_error("登录失败", self.last_error)
                 return False
 
             # 清除页面记住用户名相关的 cookie，防止自动填充覆盖
@@ -112,53 +155,88 @@ class AuthManager:
                 # 验证码错误后页面可能刷新导致凭据被清空，每次重试都重新填写
                 if attempt > 1:
                     log_operation("重新填写凭据", f"第 {attempt} 次尝试")
-                    await self._fill_username(page)
-                    await self._fill_password(page)
+                    if not await self._fill_username(page) or \
+                            not await self._fill_password(page):
+                        self.last_error = "重新填写用户名/密码失败"
+                        log_error("登录失败", self.last_error)
+                        await self._safe_screenshot("login_refill_failed")
+                        return False
                     await self._clear_remember_cookies(page)
                     await self._direct_set_credentials(page)
 
                 # 填写验证码（如果存在）
                 await self._fill_captcha_if_present(page)
+                if self._captcha_cancelled or self._captcha_failed:
+                    self.last_error = self.last_error or "验证码处理失败"
+                    log_audit("登录", PORTAL_URL, f"失败: {self.last_error}")
+                    log_error("登录失败", self.last_error)
+                    await self._safe_screenshot("login_captcha_failed")
+                    return False
+
+                # 记录点击前页面上的错误提示，避免把上一次的旧错误当成新结果
+                previous_error = await self._get_login_error_text(page)
 
                 # 点击登录按钮
                 login_clicked = await self._click_login_button(page)
                 if not login_clicked:
-                    log_error("登录失败", "无法点击登录按钮")
+                    self.last_error = "无法点击登录按钮"
+                    log_error("登录失败", self.last_error)
                     return False
 
                 # 等待登录结果
-                success, error_msg = await self._wait_for_login_result(page)
+                success, error_msg = await self._wait_for_login_result(
+                    page, previous_error=previous_error
+                )
                 if success:
                     log_audit("登录", PORTAL_URL, "成功")
                     log_operation("登录成功")
                     return True
 
                 # 检查是否为验证码错误或表单信息缺失（可能因验证码未填写成功）
-                retry_keywords = ["验证码", "请输入信息", "请输入", "不能为空"]
-                should_retry = any(kw in (error_msg or "") for kw in retry_keywords)
-                if should_retry:
-                    log_operation("登录失败", f"第 {attempt} 次尝试失败: {error_msg}，准备刷新验证码重试")
-                    if attempt < max_retries:
-                        await self._refresh_captcha(page)
-                        await asyncio.sleep(config.UI_SHORT_WAIT)
-                        continue
+                should_retry = any(
+                    kw in (error_msg or "") for kw in _RETRYABLE_LOGIN_ERRORS
+                )
+                if should_retry and attempt < max_retries:
+                    log_operation(
+                        "登录失败",
+                        f"第 {attempt} 次尝试失败: {error_msg}，准备刷新验证码重试",
+                    )
+                    await self._refresh_captcha(page)
+                    await asyncio.sleep(config.UI_SHORT_WAIT)
+                    continue
 
-                # 非验证码错误或已用完重试次数
-                await self._bm.take_screenshot("login_failed")
+                # 非验证码错误或已用完重试次数：记录网站真实提示，不自动重试
+                # （帐号/密码错误连续提交可能触发临时锁定）
+                self.last_error = error_msg or "登录后未检测到成功标识"
+                await self._safe_screenshot("login_failed")
                 log_audit("登录", PORTAL_URL, f"失败: {error_msg}")
-                log_error("登录失败", error_msg or "登录后未检测到成功标识")
+                log_operation("网站返回的登录提示", error_msg or "（无提示）")
+                log_error("登录失败", self.last_error)
                 return False
 
             return False
 
         except PlaywrightTimeout as e:
+            self.last_error = "登录超时（页面加载或操作超时）"
             log_error("登录超时", e)
-            await self._bm.take_screenshot("login_timeout")
+            await self._safe_screenshot("login_timeout")
             return False
         except Exception as e:
+            self.last_error = f"登录异常: {e}"
             log_error("登录异常", e)
-            await self._bm.take_screenshot("login_error")
+            await self._safe_screenshot("login_error")
             return False
+
+    async def _safe_screenshot(self, name: str) -> None:
+        """保存调试截图，失败只记日志，绝不覆盖真实登录错误。
+
+        截图可能因完整页面字体加载而超时；旧实现让截图异常冒泡，
+        把"用户名或密码错误"伪装成"登录超时/任务异常"。
+        """
+        try:
+            await self._bm.take_screenshot(name)
+        except Exception as e:
+            log_error(f"保存截图失败 ({name})", e)
 
     async def is_logged_in(self) -> bool:
         """检查当前是否已登录。
@@ -207,6 +285,7 @@ class AuthManager:
             登录是否成功。
         """
         log_operation("开始登录财务共享平台", f"URL: {FSSC_URL}")
+        self.last_error = ""
         try:
             page = await self._bm.get_page()
             await page.goto(FSSC_URL, wait_until="domcontentloaded")
@@ -248,14 +327,16 @@ class AuthManager:
                 log_operation("财务共享平台登录成功")
                 return True
             else:
-                await self._bm.take_screenshot("fssc_login_failed")
+                await self._safe_screenshot("fssc_login_failed")
                 log_audit("登录财务共享平台", FSSC_URL, "失败")
                 log_error("登录财务共享平台", "登录后仍在登录页")
+                self.last_error = "财务共享平台登录后仍在登录页"
                 return False
 
         except Exception as e:
             log_error("登录财务共享平台异常", e)
-            await self._bm.take_screenshot("fssc_login_error")
+            self.last_error = f"财务共享平台登录异常: {e}"
+            await self._safe_screenshot("fssc_login_error")
             return False
 
     async def _wait_for_login_form(self, page: Page) -> bool:
@@ -475,7 +556,7 @@ class AuthManager:
         if not input_found:
             return None
 
-        log_operation("检测到验证码输入框", "尝试自动识别")
+        log_operation("检测到验证码输入框", "准备获取验证码图片")
 
         # 查找验证码图片并获取图片 URL
         for selector in captcha_img_selectors:
@@ -516,6 +597,52 @@ class AuthManager:
         except Exception as e:
             log_error("获取验证码图片失败", e)
             return None
+
+    async def _capture_captcha_image(self, page: Page, img_src: str) -> Optional[bytes]:
+        """截取页面上"当前已显示"的验证码图片（优先，不触发刷新）。
+
+        验证码接口每 GET 一次就会在服务端生成新验证码；用 HTTP 重新请求
+        会让页面显示与用户看到的图片不一致（有界面模式下尤其容易输错）。
+        直接对 img 元素截图可拿到用户眼前的那一张，不会轮换会话验证码。
+
+        Args:
+            page: Playwright Page 对象。
+            img_src: 验证码图片 src，仅在元素截图不可用时作为 HTTP 兜底。
+
+        Returns:
+            图片字节，失败返回 None。
+        """
+        for selector in SELECTORS["AUTH"]["captcha_image"]:
+            try:
+                img = page.locator(selector).first
+                if not await img.is_visible(timeout=config.UI_QUICK_TIMEOUT_MS):
+                    continue
+                try:
+                    loaded = await img.evaluate(
+                        "(el) => !!(el && el.complete && el.naturalWidth > 0)"
+                    )
+                    if not loaded:
+                        log_operation("验证码图片", f"元素尚未加载完成: {selector}")
+                        break
+                    data = await img.screenshot(
+                        type="png", timeout=config.UI_ELEMENT_TIMEOUT_MS
+                    )
+                    if isinstance(data, (bytes, bytearray)) and data:
+                        log_operation(
+                            "验证码截图完成",
+                            f"{len(data)} 字节（未刷新服务端验证码）",
+                        )
+                        return bytes(data)
+                except Exception as e:
+                    log_error("验证码元素截图失败", e)
+                    break
+            except Exception as e:
+                log_error("验证码元素定位", e)
+                continue
+
+        # 兜底：HTTP 重新获取（会轮换服务端验证码，页面显示随之失效）
+        log_operation("验证码截图", "元素截图不可用，回退 HTTP 获取（会刷新验证码）")
+        return await self._fetch_captcha_image(page, img_src)
 
     async def _ocr_captcha(self, image_bytes: bytes) -> str:
         """对验证码图片执行多策略 OCR，返回最佳识别结果。
@@ -612,54 +739,106 @@ class AuthManager:
                 {"selector": input_selector, "value": best_code},
             )
             await asyncio.sleep(config.UI_INPUT_WAIT)
-        log_operation("验证码识别并填写", f"最终结果: {best_code}")
+        log_operation("验证码填写完成", f"结果: {best_code}")
         return True
 
     async def _fill_captcha_if_present(self, page: Page) -> bool:
         """如果页面存在验证码输入框，填写验证码。
 
         有 captcha_handler（GUI 手动输入）时：
-          获取验证码原图 → 调用回调，等待用户输入 → 填写。
+          截取页面已显示的验证码 → 调用回调等待用户输入 → 填写。
+          用户可返回 ``CAPTCHA_REFRESH`` 要求换一张；返回 None 视为取消。
         无 handler（CLI）时：
-          使用 ddddocr 自动识别验证码图片，优先通过页面请求直接获取验证码原图，
-          并对图片进行二值化预处理以去除干扰线。
+          使用 ddddocr 自动识别；识别失败会刷新验证码后重试若干次。
 
-        流程：检测验证码 → 获取图片 → OCR/用户输入 → 填写输入框。
-        任一环节失败即返回 False，无验证码时返回 False。
+        判定状态会写入 ``_captcha_present`` / ``_captcha_cancelled`` /
+        ``_captcha_failed``，供调用方区分"无验证码"与"验证码处理失败"。
 
         Args:
             page: Playwright Page 对象。
 
         Returns:
-            是否成功填写验证码。
+            是否成功填写验证码；无验证码或失败时返回 False。
         """
+        self._captcha_present = False
+        self._captcha_cancelled = False
+        self._captcha_failed = False
         try:
             img_src = await self._detect_captcha(page)
             if not img_src:
                 return False
-
-            image_bytes = await self._fetch_captcha_image(page, img_src)
-            if not image_bytes:
-                return False
+            self._captcha_present = True
 
             if self._captcha_handler is not None:
                 # GUI 手动输入：回调在界面线程弹出验证码窗口并等待输入
-                try:
-                    best_code = await asyncio.to_thread(self._captcha_handler, image_bytes)
-                except Exception as e:
-                    log_error("验证码手动输入异常", e)
-                    return False
-                if not best_code:
-                    return False
-                return await self._fill_captcha_input(page, best_code)
+                for _ in range(_CAPTCHA_REFRESH_LIMIT):
+                    image_bytes = await self._capture_captcha_image(page, img_src)
+                    if not image_bytes:
+                        self._captcha_failed = True
+                        self.last_error = "验证码图片获取失败"
+                        return False
 
-            best_code = await self._ocr_captcha(image_bytes)
-            if not best_code:
+                    try:
+                        best_code = await asyncio.to_thread(
+                            self._captcha_handler, image_bytes
+                        )
+                    except Exception as e:
+                        log_error("验证码手动输入异常", e)
+                        self._captcha_failed = True
+                        self.last_error = "验证码输入窗口异常"
+                        return False
+
+                    if best_code == CAPTCHA_REFRESH:
+                        log_operation("验证码", "用户请求换一张")
+                        if not await self._refresh_captcha(page):
+                            self._captcha_failed = True
+                            self.last_error = "验证码刷新失败"
+                            return False
+                        await asyncio.sleep(config.UI_RENDER_WAIT)
+                        continue
+
+                    if not best_code:
+                        self._captcha_cancelled = True
+                        self.last_error = "已取消验证码输入"
+                        return False
+
+                    _filled = await self._fill_captcha_input(page, best_code)
+                    if not _filled:
+                        self._captcha_failed = True
+                        self.last_error = "验证码填写失败"
+                    return _filled
+
+                self._captcha_failed = True
+                self.last_error = "验证码刷新次数过多"
                 return False
 
-            return await self._fill_captcha_input(page, best_code)
+            for attempt in range(_CAPTCHA_OCR_ATTEMPTS):
+                image_bytes = await self._capture_captcha_image(page, img_src)
+                if not image_bytes:
+                    self._captcha_failed = True
+                    self.last_error = "验证码图片获取失败"
+                    return False
+
+                best_code = await self._ocr_captcha(image_bytes)
+                if best_code:
+                    _filled = await self._fill_captcha_input(page, best_code)
+                    if not _filled:
+                        self._captcha_failed = True
+                        self.last_error = "验证码填写失败"
+                    return _filled
+
+                if attempt < _CAPTCHA_OCR_ATTEMPTS - 1:
+                    log_operation("验证码识别失败", "刷新验证码后重试")
+                    await self._refresh_captcha(page)
+                    await asyncio.sleep(config.UI_RENDER_WAIT)
+
+            self._captcha_failed = True
+            self.last_error = "验证码自动识别失败"
+            return False
         except Exception as e:
             log_error("验证码识别并填写异常", e)
+            self._captcha_failed = True
+            self.last_error = "验证码处理异常"
             return False
 
     async def _fallback_ocr(self, image_bytes: bytes) -> str:
@@ -773,11 +952,15 @@ class AuthManager:
         log_error("点击登录按钮", "所有选择器均失败")
         return False
 
-    async def _wait_for_login_result(self, page: Page) -> tuple[bool, str]:
+    async def _wait_for_login_result(
+        self, page: Page, previous_error: str = ""
+    ) -> tuple[bool, str]:
         """等待登录结果，返回是否成功及错误信息。
 
         Args:
             page: Playwright Page 对象。
+            previous_error: 点击登录前页面上已有的错误文本。用于识别旧提示，
+                避免页面未刷新时把上一次的失败误判为本次结果。
 
         Returns:
             (是否成功, 错误信息)。
@@ -788,8 +971,11 @@ class AuthManager:
         except PlaywrightTimeout:
             pass
 
-        # 检查是否还在登录页
-        for attempt_i in range(10):
+        # 错误提示可能在 DOMContentLoaded 之后才渲染，轮询一段时间
+        rounds = max(10, min(20, int(config.UI_LOAD_TIMEOUT_MS / 1000)))
+        saw_error_cleared = not previous_error
+        stale_rounds = 0
+        for attempt_i in range(rounds):
             current_url = page.url
             if "login" not in current_url.lower():
                 log_operation("登录成功判断", "URL 已离开登录页面")
@@ -799,10 +985,26 @@ class AuthManager:
             # 检查错误提示
             error_text = await self._get_login_error_text(page)
             if error_text:
+                is_stale = (not saw_error_cleared) and error_text == previous_error
+                if is_stale:
+                    # 页面尚未刷新：旧提示还停留在页面上，继续观察，
+                    # 给新一次提交留出导航/渲染时间（最多约 5 秒）
+                    stale_rounds += 1
+                    log_debug(
+                        "登录判定",
+                        f"第{attempt_i + 1}轮 仍是点击前的旧提示"
+                        f"（{stale_rounds}）: {error_text[:100]}",
+                    )
+                    if stale_rounds < 5:
+                        await asyncio.sleep(config.UI_SHORT_WAIT)
+                        continue
                 log_debug("登录判定", f"第{attempt_i + 1}轮 检测到错误提示: {error_text[:100]}")
                 return False, error_text
+            else:
+                saw_error_cleared = True
+                stale_rounds = 0
 
-            # 检查是否出现登录成功标识
+            # 检查是否出现登录成功标识（URL 仍是登录页时需谨慎，选择器已排除页头）
             if await self._has_success_indicator(page):
                 log_debug("登录判定", f"第{attempt_i + 1}轮 检测到成功标识")
                 return True, ""
@@ -816,11 +1018,13 @@ class AuthManager:
             log_debug("登录判定", f"末轮 URL 离开登录页: {page.url[:100]}")
             return True, ""
 
-        log_debug("登录判定", "10 轮均未检测到成功，判定超时")
+        log_debug("登录判定", "轮询结束仍未检测到成功，判定超时")
         return False, "登录超时，未检测到成功标识"
 
     async def _get_login_error_text(self, page: Page) -> str:
         """获取登录页面上的错误提示文本。
+
+        忽略浏览器 Cookie 警告等与登录结果无关的文本。
 
         Args:
             page: Playwright Page 对象。
@@ -832,9 +1036,10 @@ class AuthManager:
             try:
                 el = page.locator(selector).first
                 if await el.is_visible(timeout=config.UI_PROBE_TIMEOUT_MS):
-                    text = await el.inner_text()
-                    text = text.strip()
-                    if text and text not in ["Browser cookies disabled", "Your browser does not accept cookies. Single Sign On WILL NOT WORK."]:
+                    text = (await el.inner_text()).strip()
+                    if text and not any(
+                        frag in text.lower() for frag in _IGNORED_ERROR_FRAGMENTS
+                    ):
                         return text
             except Exception as e:
                 log_error("登录错误文本获取", e)

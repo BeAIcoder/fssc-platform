@@ -28,6 +28,7 @@ import queue
 import sys
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 
 import tkinter as tk
@@ -67,6 +68,11 @@ SOURCE_OPTIONS = [
     "发票补录单",
 ]
 
+# 验证码弹窗：最多等待时长（秒）与放大后的目标显示宽度
+# 原图约 93×30，1:1 显示几乎无法辨认，是"验证码输错→提示密码错误"的主因之一
+CAPTCHA_DIALOG_TIMEOUT_S = 180
+CAPTCHA_DISPLAY_WIDTH = 372
+
 
 class DownloadToolGUI:
     """待付池会计付款单下载工具主窗口。"""
@@ -79,6 +85,9 @@ class DownloadToolGUI:
         self._running = False
         self._captcha_result: dict | None = None
         self._captcha_done: threading.Event = threading.Event()
+        # 当前验证码请求的令牌：过期弹窗不得把结果写入下一次请求
+        self._captcha_token: str | None = None
+        self._captcha_dialog: tk.Toplevel | None = None
 
         root.title(f"待付池会计付款单下载工具 {config.APP_VERSION}")
         root.geometry("880x760")
@@ -100,10 +109,12 @@ class DownloadToolGUI:
         row.pack(fill=tk.X, pady=2)
         ttk.Label(row, text="用户名:").pack(side=tk.LEFT)
         self.username_var = tk.StringVar()
-        ttk.Entry(row, textvariable=self.username_var, width=28).pack(side=tk.LEFT, padx=6)
+        self.username_entry = ttk.Entry(row, textvariable=self.username_var, width=28)
+        self.username_entry.pack(side=tk.LEFT, padx=6)
         ttk.Label(row, text="密码:").pack(side=tk.LEFT, padx=(16, 0))
         self.password_var = tk.StringVar()
-        ttk.Entry(row, textvariable=self.password_var, show="*", width=28).pack(side=tk.LEFT, padx=6)
+        self.password_entry = ttk.Entry(row, textvariable=self.password_var, show="*", width=28)
+        self.password_entry.pack(side=tk.LEFT, padx=6)
 
         row2 = ttk.Frame(login)
         row2.pack(fill=tk.X, pady=2)
@@ -238,34 +249,60 @@ class DownloadToolGUI:
         self.match_merge_btn.config(state=tk.DISABLED if running else tk.NORMAL)
 
     def _poll_queue(self) -> None:
-        """从消息队列轮询日志/状态，刷新 UI。"""
+        """从消息队列轮询日志/状态，刷新 UI。
+
+        关键：单条消息处理异常不能终止轮询。旧实现只捕获 queue.Empty，
+        弹窗等回调一旦抛异常，after 链就断了——后续 captcha/done/error
+        永远不处理，界面卡在"运行中"，用户只能重启程序。
+        """
         try:
             while True:
-                kind, payload = self._msg_queue.get_nowait()
-                if kind == "log":
-                    self._append_log(payload)
-                elif kind == "status":
-                    self.status_var.set(payload)
-                elif kind == "progress":
-                    self.progress_var.set(payload)
-                elif kind == "captcha":
-                    self._show_captcha_dialog(payload)
-                elif kind == "done":
-                    self._set_running(False)
-                    self.status_var.set("完成")
-                    self._append_log(payload)
-                    messagebox.showinfo("完成", payload)
-                elif kind == "stopped":
-                    self._set_running(False)
-                    self.status_var.set("已停止")
-                    self._append_log(payload)
-                elif kind == "error":
-                    self._set_running(False)
-                    self.status_var.set("失败")
-                    messagebox.showerror("错误", payload)
-        except queue.Empty:
-            pass
-        self.root.after(200, self._poll_queue)
+                try:
+                    kind, payload = self._msg_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle_message(kind, payload)
+                except Exception as e:
+                    log_error("处理界面消息失败", e)
+        finally:
+            try:
+                self.root.after(200, self._poll_queue)
+            except tk.TclError:
+                pass  # 主窗口已关闭
+
+    def _handle_message(self, kind: str, payload) -> None:
+        """分发并处理单条后台消息。"""
+        if kind == "log":
+            self._append_log(payload)
+        elif kind == "status":
+            self.status_var.set(payload)
+        elif kind == "progress":
+            self.progress_var.set(payload)
+        elif kind == "captcha":
+            self._show_captcha_dialog(payload)
+        elif kind == "done":
+            self._set_running(False)
+            self.status_var.set("完成")
+            self._append_log(payload)
+            messagebox.showinfo("完成", payload)
+        elif kind == "stopped":
+            self._set_running(False)
+            self.status_var.set("已停止")
+            self._append_log(payload)
+        elif kind == "error":
+            self._set_running(False)
+            self.status_var.set("失败")
+            messagebox.showerror("错误", payload)
+            if str(payload).startswith("登录"):
+                # 登录失败后直接把光标放回密码框并全选，方便立即重试
+                entry = getattr(self, "password_entry", None)
+                if entry is not None:
+                    try:
+                        entry.focus_set()
+                        entry.select_range(0, tk.END)
+                    except Exception:
+                        pass
 
     # ── 任务控制 ──
 
@@ -326,6 +363,8 @@ class DownloadToolGUI:
         if not self._running:
             return
         self._stop_event.set()
+        # 若正在等待验证码输入，立即取消弹窗，避免工作线程继续空等
+        self._cancel_captcha_dialog()
         self.status_var.set("正在停止…（等待当前步骤完成）")
         self._append_log("收到停止请求…")
 
@@ -454,86 +493,199 @@ class DownloadToolGUI:
             image_bytes: 验证码图片原始字节。
 
         Returns:
-            用户输入的验证码；放弃/失败返回 None。
+            用户输入的验证码；取消/超时返回 None；
+            点击"换一张"返回 auth.CAPTCHA_REFRESH。
         """
-        # 保存临时图片供主线程读取
-        tmp_png = Path(tempfile.gettempdir()) / f"captcha_{os.getpid()}.png"
+        # 唯一临时文件名：固定文件名会在多次尝试间互相覆盖
+        tmp_png: Path | None = None
         try:
+            fd, tmp_name = tempfile.mkstemp(
+                prefix="captcha_",
+                suffix=".png",
+                dir=str(Path(tempfile.gettempdir())),
+            )
+            tmp_png = Path(tmp_name)
+            os.close(fd)
             tmp_png.write_bytes(image_bytes)
         except Exception as e:
             log_error("保存验证码图片", e)
+            if tmp_png is not None:
+                try:
+                    tmp_png.unlink(missing_ok=True)
+                except Exception:
+                    pass
             return None
 
         # 主线程弹窗阻塞等待用户输入
         # 注意：result/done 必须在入队之前赋值——主线程 poll 到 captcha 消息后
         # 会立即读取 self._captcha_result/_captcha_done；若入队后才赋值，
-        # 存在 set 到旧 Event、新 Event 空等 3 分钟超时的竞态
+        # 存在 set 到旧 Event、新 Event 空等超时的竞态。
         result: dict = {"value": None}
         done = threading.Event()
+        token = uuid.uuid4().hex
+        self._captcha_token = token
         self._captcha_result = result
         self._captcha_done = done
-        self._msg_queue.put(("captcha", str(tmp_png)))
-        done.wait(timeout=180)  # 最多等 3 分钟
-        self._captcha_result = None
+        self._msg_queue.put(("captcha", {"path": str(tmp_png), "token": token}))
+
+        done.wait(timeout=CAPTCHA_DIALOG_TIMEOUT_S)
+        # 只清理本次请求的状态，避免误清下一次弹窗的句柄
+        if self._captcha_result is result:
+            self._captcha_result = None
+            self._captcha_token = None
         try:
             tmp_png.unlink(missing_ok=True)
         except Exception:
             pass
         return result["value"]
 
-    def _show_captcha_dialog(self, image_path: str) -> None:
-        """主线程：显示验证码图片弹窗，输入后写入结果并唤醒工作线程。"""
+    def _cancel_captcha_dialog(self) -> None:
+        """关闭当前验证码弹窗并唤醒工作线程（停止任务时使用）。"""
+        top = getattr(self, "_captcha_dialog", None)
+        if top is not None:
+            try:
+                if top.winfo_exists():
+                    top.destroy()
+            except Exception:
+                pass
+            self._captcha_dialog = None
+        result = getattr(self, "_captcha_result", None)
+        if result is not None:
+            result["value"] = None
+        done = getattr(self, "_captcha_done", None)
+        if done is not None:
+            done.set()
+
+    def _show_captcha_dialog(self, payload) -> None:
+        """主线程：显示验证码图片弹窗，输入后写入结果并唤醒工作线程。
+
+        Args:
+            payload: ``{"path": 图片路径, "token": 请求令牌}``；
+                兼容旧版直接传入路径字符串。
+        """
+        if isinstance(payload, dict):
+            image_path = str(payload.get("path", ""))
+            token = payload.get("token")
+        else:
+            image_path = str(payload)
+            token = getattr(self, "_captcha_token", None)
+
+        # 过期消息（上一次登录尝试留下的验证码）直接丢弃
+        if token is not None and getattr(self, "_captcha_token", None) != token:
+            log_error("验证码弹窗", "忽略过期的验证码请求")
+            return
+
+        result = getattr(self, "_captcha_result", None)
+        done = getattr(self, "_captcha_done", None)
+        if result is None or done is None:
+            log_error("验证码弹窗", "没有等待中的验证码请求")
+            return
+
+        # 同一时刻只保留一个验证码窗口
+        old = getattr(self, "_captcha_dialog", None)
+        if old is not None:
+            try:
+                if old.winfo_exists():
+                    old.destroy()
+            except Exception:
+                pass
+
         top = tk.Toplevel(self.root)
+        self._captcha_dialog = top
         top.title("请输入验证码")
-        top.geometry("380x230")
+        top.geometry("440x330")
         top.resizable(False, False)
         top.transient(self.root)
-        top.grab_set()  # 模态
 
-        ttk.Label(top, text="请在下方输入图片中的验证码：").pack(pady=(12, 6))
+        ttk.Label(top, text="请输入图片中的验证码：").pack(pady=(14, 8))
+
+        # 原图约 93×30，必须放大显示，否则很难辨认
         try:
             from PIL import Image, ImageTk
             img = Image.open(image_path)
             img = img.convert("RGB")
-            # 限制显示尺寸（最多 200px 高）
             w, h = img.size
-            scale = min(1.0, 200 / h)
-            img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+            scale = max(1.0, CAPTCHA_DISPLAY_WIDTH / max(w, 1))
+            scale = min(scale, 6.0)
+            img = img.resize(
+                (max(1, int(w * scale)), max(1, int(h * scale))),
+                Image.LANCZOS,
+            )
             photo = ImageTk.PhotoImage(img)
-            lbl = ttk.Label(top, image=photo)
+            lbl = ttk.Label(top, image=photo, relief=tk.SOLID, borderwidth=1)
             lbl.image = photo  # 保持引用
             lbl.pack(pady=4)
         except Exception as e:
             log_error("显示验证码图片", e)
-            ttk.Label(top, text="（无法显示验证码图片，请查看浏览器）").pack(pady=8)
+            ttk.Label(top, text="（无法显示验证码图片，请点“换一张”重试）").pack(pady=8)
 
         entry_var = tk.StringVar()
-        entry = ttk.Entry(top, textvariable=entry_var, width=24, font=("Consolas", 14))
-        entry.pack(pady=8)
+        entry = ttk.Entry(
+            top, textvariable=entry_var, width=24,
+            font=("Consolas", 16), justify=tk.CENTER,
+        )
+        entry.pack(pady=10)
         entry.focus_set()
+
+        finished = {"done": False}
+
+        def finish(value) -> None:
+            if finished["done"]:
+                return
+            finished["done"] = True
+            # 仅当仍是本次请求时才写结果，防止过期弹窗污染下一次登录
+            if getattr(self, "_captcha_token", None) == token and \
+                    getattr(self, "_captcha_result", None) is result:
+                result["value"] = value
+            done.set()
+            try:
+                if top.winfo_exists():
+                    top.destroy()
+            except Exception:
+                pass
+            if getattr(self, "_captcha_dialog", None) is top:
+                self._captcha_dialog = None
 
         def on_submit() -> None:
             val = entry_var.get().strip()
             if not val:
                 messagebox.showwarning("提示", "请输入验证码", parent=top)
                 return
-            if self._captcha_result is not None:
-                self._captcha_result["value"] = val
-            self._captcha_done.set()
-            top.destroy()
+            finish(val)
 
         def on_cancel() -> None:
-            if self._captcha_result is not None:
-                self._captcha_result["value"] = None
-            self._captcha_done.set()
-            top.destroy()
+            finish(None)
+
+        def on_refresh() -> None:
+            finish(auth_mod.CAPTCHA_REFRESH)
 
         btn_frame = ttk.Frame(top)
-        btn_frame.pack(pady=6)
-        ttk.Button(btn_frame, text="确定", command=on_submit, width=10).pack(side=tk.LEFT, padx=6)
-        ttk.Button(btn_frame, text="取消", command=on_cancel, width=10).pack(side=tk.LEFT, padx=6)
+        btn_frame.pack(pady=8)
+        ttk.Button(btn_frame, text="确定", command=on_submit, width=9).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="换一张", command=on_refresh, width=9).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="取消", command=on_cancel, width=9).pack(side=tk.LEFT, padx=5)
+
+        ttk.Label(
+            top,
+            text=f"看不清请点“换一张”；{CAPTCHA_DIALOG_TIMEOUT_S} 秒未操作将自动关闭",
+            foreground="#666666",
+        ).pack(pady=(0, 8))
+
         entry.bind("<Return>", lambda _e: on_submit())
+        top.bind("<Escape>", lambda _e: on_cancel())
         top.protocol("WM_DELETE_WINDOW", on_cancel)
+
+        # 到点自动关闭：否则工作线程空等，残留窗口还会抢走后续焦点
+        top.after(CAPTCHA_DIALOG_TIMEOUT_S * 1000, on_cancel)
+
+        # 等窗口真正可见后再 grab，避免 "grab failed: window not viewable"
+        try:
+            top.update_idletasks()
+            top.lift()
+            top.grab_set()
+        except tk.TclError as e:
+            log_error("验证码弹窗设置模态", e)
+        entry.focus_set()
 
     async def _async_job(self, job: dict) -> None:
         # 覆盖地址（config/auth/navigator 均在 import 时快照，需同步更新）
@@ -582,7 +734,18 @@ class DownloadToolGUI:
                 if self._stop_event.is_set():
                     self._msg_queue.put(("stopped", "任务已停止（登录阶段）"))
                 else:
-                    self._msg_queue.put(("error", "登录失败，请检查用户名/密码/验证码"))
+                    detail = (getattr(auth, "last_error", "") or "").strip()
+                    if detail:
+                        msg = f"登录失败：{detail}"
+                        if "用户名或密码错误" in detail:
+                            msg += (
+                                "\n\n提示：验证码输入错误时，网站也会提示"
+                                "“用户名或密码错误”。请重新输入验证码后再试；"
+                                "若连续多次失败，请等待几分钟再试（避免账号被临时锁定）。"
+                            )
+                    else:
+                        msg = "登录失败，请检查用户名/密码/验证码"
+                    self._msg_queue.put(("error", msg))
                 return
             if self._stop_event.is_set():
                 self._msg_queue.put(("stopped", "任务已停止（登录完成后立即响应）"))

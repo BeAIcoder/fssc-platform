@@ -148,6 +148,7 @@ _EXAMPLE_BUSINESS: dict = {
     "company_prefix": "示例",
     "owner_payee": "某业主",
     "buyer_keywords": ["示例", "某物业"],
+    "own_taxids": ["9100000000000000QB"],
     "yunnan_keywords": [
         "云南", "示例", "曲靖", "昆明", "大理", "丽江", "版纳", "保山",
         "昭通", "玉溪", "普洱", "临沧", "文山", "红河", "德宏", "楚雄",
@@ -247,6 +248,9 @@ COMPANY_SHORT: str = BUSINESS_PROFILE["company_short"]
 COMPANY_PREFIX: str = BUSINESS_PROFILE["company_prefix"]
 OWNER_PAYEE: str = BUSINESS_PROFILE["owner_payee"]
 BUYER_KEYWORDS: tuple[str, ...] = tuple(BUSINESS_PROFILE["buyer_keywords"])
+# 本方（购方）纳税人识别号集合：命中即判本方主体，用于「进项/销项」方向判定
+# （销售方命中 = 销项发票，不得进进项抵扣台账）
+OWN_TAXIDS: tuple[str, ...] = tuple(BUSINESS_PROFILE.get("own_taxids") or ())
 # 全部账簿列表（全称, 简称）按顺序排列
 BOOKS: list[tuple[str, str]] = [tuple(x) for x in BUSINESS_PROFILE["books"]]
 # 账簿全称 → 简称 / 简称 → 全称

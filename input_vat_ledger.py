@@ -74,6 +74,7 @@ from invoice_pdf_parser import (
     is_transport_text,
     parse_invoice_pdf,
     parse_supplement_form_text,
+    validate_amounts,
 )
 from debug_trace import DebugRun
 from invoice_supplement import (
@@ -490,18 +491,27 @@ def merge_invoice_record(pdf_rec: dict | None, dom_rec: dict | None,
     """合成单张发票记录：PDF 字段优先，明细表/表单退路补缺。"""
     rec: dict = {
         "invoice_no": "", "invoice_date": "", "seller_name": "",
+        "buyer_name": "",
         "tax_rate": "", "invoice_type": "",
         "amount_total": None, "amount_tax": None, "amount_no_tax": None,
         "goods_name": "", "confidence": "", "data_source": "",
+        # 进项/销项方向（"in"/"out"/"unknown"）与解析诊断字段：
+        # 旧实现未透传，导致 finalize 拿不到方向、销项票混进进项台账
+        "direction": "unknown", "amount_check": "", "amount_source": "",
+        "page_no": 1,
     }
     for src, priority in ((pdf_rec, 0), (dom_rec, 1), (form_rec, 2)):
         if not src:
             continue
-        for k in ("invoice_no", "invoice_date", "seller_name", "goods_name"):
+        for k in ("invoice_no", "invoice_date", "seller_name", "buyer_name",
+                  "goods_name"):
             if not rec.get(k) and src.get(k):
                 rec[k] = str(src[k]).strip()
         # 票面运输/旅客运输标记（任一来源命中即保留）
         for k in ("transport", "passenger", "ticket_kind", "is_ticket"):
+            if src.get(k):
+                rec[k] = src[k]
+        for k in ("direction", "amount_check", "amount_source", "page_no"):
             if src.get(k):
                 rec[k] = src[k]
         if not rec.get("tax_rate") and src.get("tax_rate"):
@@ -789,14 +799,17 @@ def _insert_text_page(doc, lines: list[str], width: float = 595,
 
 
 def merge_invoice_bundle(
-    sections: list[tuple[str, list[tuple[str, Path]]]],
+    sections: list[tuple[str, list[tuple]]],
     out_path: Path,
     cover_lines: list[str],
 ) -> tuple[bool, int, str]:
     """合并发票 PDF 为打印册：封面 + 每节分隔页 + 单张书签。
 
     Args:
-        sections: [(节标题, [(书签, 发票PDF路径), ...]), ...]
+        sections: [(节标题, [(书签, 发票PDF路径[, 页码]), ...]), ...]。
+            页码为 1 基；给了页码就**只合并该页**——多页合订附件
+            （如「电子发票-曲靖往返.pdf」含两张票）旧实现整文件插入，
+            同一张票会在打印册里出现两次。
         out_path: 输出 PDF。
         cover_lines: 封面文字行。
 
@@ -818,11 +831,17 @@ def merge_invoice_bundle(
                     continue
                 _insert_text_page(out_doc, [sec_title, "",
                                             f"共 {len(items)} 张"])
-                for label, pdf in items:
+                for item in items:
+                    label, pdf = item[0], item[1]
+                    page_no = int(item[2]) if len(item) > 2 and item[2] else 0
                     start_page = out_doc.page_count + 1
                     doc = fitz.open(str(pdf))
                     try:
-                        out_doc.insert_pdf(doc)
+                        if page_no > 0:
+                            idx = min(page_no - 1, max(doc.page_count - 1, 0))
+                            out_doc.insert_pdf(doc, from_page=idx, to_page=idx)
+                        else:
+                            out_doc.insert_pdf(doc)
                     finally:
                         doc.close()
                     toc.append([1, label, start_page])
@@ -1276,7 +1295,7 @@ class InputVatLedger:
                 v = row.get(raw_key, "")
                 rec[internal] = "" if v is None else (
                     normalize_date_value(v)
-                    if internal in _RAW_DATE_FIELDS else v)
+                    if internal in RAW_DATE_FIELDS else v)
             for internal, raw_key in _EXTRA_RAW_FIELDS.items():
                 v = row.get(raw_key, "")
                 rec[internal] = "" if v is None else v
@@ -1491,6 +1510,10 @@ class InputVatLedger:
         invoices: list[dict] = []
         excluded: list[dict] = []
         seen_docs: set[str] = set()
+        # 来源级失败计数（P0-6 教训：一个 NameError 就让 7 个来源全哑，
+        # 台账静默变空。此处显式记账，全失败时直接报错而不是出空台账）
+        ok_sources: list[str] = []
+        failed_sources: list[tuple[str, str]] = []
         for source in self.sources:
             if self._should_stop():
                 self._log("收到停止请求，中断付款池链路")
@@ -1502,7 +1525,11 @@ class InputVatLedger:
                     recs = await self._pool_rows_dom(source)
             except Exception as e:
                 log_error(f"查询 {source}", e)
+                failed_sources.append((source, f"{type(e).__name__}: {e}"))
+                self.debug.log("pool_source_error", source=source,
+                               error=f"{type(e).__name__}: {e}")
                 continue
+            ok_sources.append(source)
             # 收窄：已审批完已通过 + **付款成功**（实际支付日期非空）
             pre = len(recs)
             recs = [r for r in recs
@@ -1632,6 +1659,16 @@ class InputVatLedger:
                                      "business_source": source,
                                      "reason": str(e)})
                     await self._ensure_pool_detail_closed(exporter)
+        # 全来源失败 = 链路整体不可用（典型：代码 NameError / 平台改版）。
+        # 必须硬失败，否则会生成一份「0 张发票」的空台账覆盖上一次正确结果。
+        if failed_sources and not ok_sources:
+            detail = "；".join(f"{s}({e})" for s, e in failed_sources)
+            raise RuntimeError(
+                f"付款池链路全部 {len(failed_sources)} 个业务来源查询失败，"
+                f"台账不可用：{detail}")
+        if failed_sources:
+            self._log(f"  [警告] {len(failed_sources)} 个来源查询失败："
+                      + "、".join(s for s, _ in failed_sources))
         return invoices, excluded
 
     # ── 汇总输出 ──
@@ -1654,22 +1691,36 @@ class InputVatLedger:
 
         kept: list[dict] = []
         dropped: list[dict] = []
+        dropped_output: list[dict] = []
+        dropped_invalid: list[dict] = []
         pending_einvoice: list[dict] = []
         for inv in all_invoices:
+            # 闸门0（方向）：销售方=本方公司 → 销项发票，不进进项抵扣台账。
+            # 2026-10-26 事故：某商户撤场的两张红字专票销售方是本公司，
+            # 被当成进项专票入账，且金额解析错误，把合计放大到 2.65e19。
+            if str(inv.get("direction") or "") == "out":
+                inv = dict(inv)
+                _append_remark(inv, "销售方为本方公司，属销项发票，不计入进项抵扣")
+                dropped_output.append(inv)
+                continue
             if not self.include_all and not inv.get("deductible"):
                 dropped.append(inv)
                 continue
-            # 防御兜底1：解析不出票面金额的记录（申报表等误收/扫描件）不进台账。
-            # 注意 to_float(None)==0.0，必须判 is None
-            if inv.get("amount_total") is None:
+            # 闸门1（金额合理性）：解析不出票面金额 / 金额超 1 亿 /
+            # 不含税+税额≠价税合计 / 正负号不一致 → 待人工复核，不进台账。
+            # 旧实现只判 amount_total is None，天量错误金额可一路进汇总。
+            ok_amt, amt_reason = validate_amounts(inv)
+            if not ok_amt:
                 inv = dict(inv)
-                inv["deductible_reason"] = "无票面金额（申报表等非发票文件或扫描件）"
-                dropped.append(inv)
+                inv["amount_check"] = amt_reason
+                _append_remark(inv, f"金额校验不通过：{amt_reason}")
+                dropped_invalid.append(inv)
                 continue
             # 防御兜底2：税额缺失时按票面税率反推（某劳务等价税合计
-            # 三元组配对失败的发票，税率 6% 明确可反推）
+            # 三元组配对失败的发票，税率 6% 明确可反推）。
+            # 红字票（负数）同样要补，故此处只判「非零」。
             if inv.get("amount_tax") is None and to_float(
-                    inv.get("amount_total"), default=-1) > 0:
+                    inv.get("amount_total"), default=0) != 0:
                 _fill_missing_tax(inv)
             # 旅客运输**电子普票**（非客票/行程单/专票）：39号公告口径可抵
             # （票面税额），但用户审慎口径默认**分离为待定清单**——
@@ -1694,28 +1745,54 @@ class InputVatLedger:
         for i, inv in enumerate(kept, 1):
             ledger_rows.append(_ledger_row_for(inv, i))
 
-        subtitle = (f"口径：9月结账—发票补录单（审批通过，9月补录计提）+ 付款池"
+        # 口径文字按窗口月份动态生成（旧实现写死「9月结账」，10 月窗口
+        # 仍显示 9 月，与内容矛盾）
+        period_label = _period_label(self.date_start)
+        subtitle = (f"口径：{period_label}—发票补录单（审批通过，当期补录计提）+ 付款池"
                     f"（付款成功=实际支付日期非空）｜含专用发票/飞机行程单/"
                     f"火车票/汽车票｜窗口：{self.date_start or '不限'} — "
                     f"{self.date_end or '至今'}｜共 {len(kept)} 张"
-                    f"（未纳入 {len(dropped)} 张，跨单重复 {dup_count} 张）"
+                    f"（不可抵 {len(dropped)} 张，销项排除 {len(dropped_output)} 张，"
+                    f"解析异常 {len(dropped_invalid)} 张，跨单重复 {dup_count} 张）"
                     f"｜生成 {datetime.now().strftime('%Y-%m-%d %H:%M')}")
         title = "进项抵扣对账台账"
 
-        self.ledger_dir.mkdir(parents=True, exist_ok=True)
-        xlsx_path = self.ledger_dir / f"进项抵扣对账台账_{period}.xlsx"
-        count, total_amount = build_ledger_xlsx(
-            ledger_rows, xlsx_path, title, subtitle,
-            extra_sheets=[(
+        extra_sheets: list[tuple[str, list[dict], str]] = []
+        if dropped_output:
+            extra_sheets.append((
+                "已排除-销项发票",
+                [_ledger_row_for(i, n) for n, i in enumerate(dropped_output, 1)],
+                "以下发票的**销售方为本方公司**，属销项发票（或销项红字发票），"
+                "不属于进项抵扣范围，故不计入主台账、不合并打印；"
+                "列出仅供与销项台账/申报表核对。",
+            ))
+        if dropped_invalid:
+            extra_sheets.append((
+                "待复核-解析异常",
+                [_ledger_row_for(i, n) for n, i in enumerate(dropped_invalid, 1)],
+                "以下发票未通过金额合理性校验（无票面金额/金额超 1 亿/"
+                "价税合计≠不含税+税额/正负号不一致），**未计入主台账**。"
+                "请核对原票后在下一期手工调整，或按备注原因修正 PDF 解析。",
+            ))
+        if pending_einvoice:
+            extra_sheets.append((
                 "待定-旅客运输电子普票",
                 [_ledger_row_for(i, n) for n, i in enumerate(pending_einvoice, 1)],
                 "政策依据：财税2019年39号公告——国内旅客运输服务的增值税电子普"
                 "通发票可按票面税额抵扣（限公司抬头、本单位员工出差）；默认未纳"
                 "入主台账，确认可抵后用 --include-passenger-einvoice 纳入。",
-            )] if pending_einvoice else None)
+            ))
 
-        # 打印册：按链路分节，仅含有 PDF 文件的发票
-        sections: list[tuple[str, list[tuple[str, Path]]]] = []
+        self.ledger_dir.mkdir(parents=True, exist_ok=True)
+        xlsx_path = self.ledger_dir / f"进项抵扣对账台账_{period}.xlsx"
+        count, total_amount = build_ledger_xlsx(
+            ledger_rows, xlsx_path, title, subtitle,
+            extra_sheets=extra_sheets or None)
+
+        # 打印册：按链路分节，仅含有 PDF 文件的发票。
+        # 元素带 page_no：多页合订附件（「电子发票-曲靖往返.pdf」2 页）
+        # 旧实现整文件合并，同一张票会打印两遍（22 页 / 16 张票）。
+        sections: list[tuple[str, list[tuple[str, Path, int]]]] = []
         sec_defs = [
             (f"一、发票补录单进项发票（审批通过，{self.date_start} 起）", SUPP_SOURCE),
             ("二、付款池会计进项发票（已审批完已通过）", None),
@@ -1752,7 +1829,11 @@ class InputVatLedger:
                          f"{to_float(inv.get('amount_total')) or 0:,.2f}元 "
                          f"{str(inv.get('seller_name', ''))[:18]} "
                          f"{inv.get('invoice_date', '')}")
-                items.append((label, pdf_path))
+                try:
+                    page_no = max(1, int(inv.get("page_no") or 1))
+                except (TypeError, ValueError):
+                    page_no = 1
+                items.append((label, pdf_path, page_no))
             items.sort(key=lambda it: it[0])
             sections.append((sec_title, items))
 
@@ -1790,7 +1871,7 @@ class InputVatLedger:
             "no_tax_total": round(sum(to_float(x.get("amount_no_tax")) or 0.0
                                       for x in kept), 2),
             "transport_count": sum(1 for x in kept if x.get("transport")),
-            "need_manual_count": sum(
+            "need_manual_count": len(dropped_invalid) + sum(
                 1 for x in kept if x.get("data_source") == "需人工核对"),
             "duplicate_skipped": dup_count,
             "dropped_not_deductible": [
@@ -1800,6 +1881,25 @@ class InputVatLedger:
                  "source_doc_no": x.get("source_doc_no", ""),
                  "reason": x.get("deductible_reason", "")}
                 for x in dropped],
+            "dropped_output_invoices": [
+                {"invoice_no": x.get("invoice_no", ""),
+                 "seller_name": x.get("seller_name", ""),
+                 "buyer_name": x.get("buyer_name", ""),
+                 "amount_total": x.get("amount_total"),
+                 "amount_tax": x.get("amount_tax"),
+                 "invoice_date": x.get("invoice_date", ""),
+                 "source_doc_no": x.get("source_doc_no", ""),
+                 "project": x.get("project", ""),
+                 "reason": "销售方为本方公司，属销项发票"}
+                for x in dropped_output],
+            "dropped_invalid_invoices": [
+                {"invoice_no": x.get("invoice_no", ""),
+                 "seller_name": x.get("seller_name", ""),
+                 "amount_total": x.get("amount_total"),
+                 "source_doc_no": x.get("source_doc_no", ""),
+                 "pdf_file": x.get("pdf_file", ""),
+                 "reason": x.get("amount_check", "") or "金额校验不通过"}
+                for x in dropped_invalid],
             "passenger_einvoice_pending": {
                 "count": len(pending_einvoice),
                 "amount_total": round(sum(to_float(x.get("amount_total")) or 0.0
@@ -1828,7 +1928,8 @@ class InputVatLedger:
         self._log(f"打印册: {bundle_path}（{pages} 页）" if ok
                   else "打印册: 失败或无可合并发票 PDF")
         self._log(f"未纳入（非可抵扣）: {len(dropped)} 张；"
-                  f"需人工核对: {report['need_manual_count']} 张；"
+                  f"销项排除: {len(dropped_output)} 张；"
+                  f"解析异常待复核: {len(dropped_invalid)} 张；"
                   f"跨单重复: {dup_count} 张")
         if pending_einvoice:
             self._log(f"待定-旅客运输电子普票: {len(pending_einvoice)} 张"
@@ -1846,6 +1947,8 @@ class InputVatLedger:
                     "window": f"{self.date_start}~{self.date_end or '至今'}",
                     "invoice_count": len(kept),
                     "dropped_not_deductible": len(dropped),
+                    "dropped_output_invoices": len(dropped_output),
+                    "dropped_invalid_invoices": len(dropped_invalid),
                     "duplicate_skipped": dup_count,
                     "need_manual_count": report["need_manual_count"],
                     "excluded_docs": len(excluded),
@@ -1908,14 +2011,35 @@ def _count_by_key(rows: list[dict], key: str) -> dict[str, int]:
     return dict(sorted(out.items(), key=lambda kv: -kv[1]))
 
 
+def _period_label(date_start: str) -> str:
+    """窗口起点 → 「YYYY年M月结账」口径标签（解析失败则原样返回）。"""
+    s = str(date_start or "").strip()
+    m = re.match(r"(\d{4})-(\d{1,2})", s)
+    if m:
+        return f"{m.group(1)}年{int(m.group(2))}月结账"
+    return "当期结账"
+
+
+def _append_remark(inv: dict, text: str) -> None:
+    """就地追加备注段（去重、空段忽略、分号连接）。"""
+    seg = str(text or "").strip()
+    if not seg:
+        return
+    cur = str(inv.get("remark") or "").strip()
+    if seg in cur:
+        return
+    inv["remark"] = f"{cur}；{seg}" if cur else seg
+
+
 def _fill_missing_tax(inv: dict) -> None:
     """就地补齐缺失的可抵税额（按票面税率反推）。
 
     某劳务等价税合计三元组配对失败的发票：含税金额与税率明确
     （如 6%），税额 = 含税 ÷ (1+税率) × 税率，不含税 = 含税 − 税额。
+    红字票金额为负，税额随符号一起为负（抵扣期冲减），故只排除 0。
     """
-    total = to_float(inv.get("amount_total"), default=-1)
-    if total <= 0:
+    total = to_float(inv.get("amount_total"), default=0)
+    if not total:
         return
     rate = None
     m = re.search(r"(\d{1,2}(?:\.\d+)?)\s*%", str(inv.get("tax_rate") or ""))
@@ -1947,10 +2071,24 @@ def _ledger_row_for(inv: dict, seq: int) -> dict:
          else str(inv.get("invoice_type", "") or "其他")))
     row["source_date"] = str(inv.get("pay_date") or
                              inv.get("apply_date") or "")[:10]
-    remarks = [seg for seg in [inv.get("remark", ""),
-                               f"可抵扣依据:{inv.get('deductible_reason','')}"
-                               if inv.get("deductible") else ""] if seg]
-    row["remark"] = "；".join(remarks)
+    # 备注段：解析备注 + 可抵/不可抵依据 + 红字提示。
+    # 旧实现只在「可抵」时写依据，不可抵行备注空白——GUI 勾选项
+    # 「纳入全部发票（含不可抵普票，备注标注）」名不副实。
+    total = to_float(inv.get("amount_total"), default=0)
+    segs = [inv.get("remark", "")]
+    is_output = str(inv.get("direction") or "") == "out"
+    if is_output:
+        # 销项票不写「可抵扣依据」，避免排除页看起来像可抵
+        pass
+    elif inv.get("deductible"):
+        segs.append(f"可抵扣依据:{inv.get('deductible_reason', '')}")
+    elif inv.get("deductible_reason"):
+        segs.append(f"不可抵扣:{inv['deductible_reason']}")
+    if total < 0:
+        segs.append("红字发票，冲减进项税额")
+    if inv.get("amount_check"):
+        segs.append(f"金额校验:{inv['amount_check']}")
+    row["remark"] = "；".join(s for s in segs if s)
     return row
 
 

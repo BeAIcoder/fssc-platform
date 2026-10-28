@@ -104,6 +104,8 @@ def gui(tmp_path):
     g._worker = None
     g._captcha_result = None
     g._captcha_done = threading.Event()
+    g._captcha_token = None
+    g._captcha_dialog = None
     return g
 
 
@@ -188,11 +190,13 @@ def async_env(gui, monkeypatch):
                 "password": password,
                 "captcha_handler": captcha_handler,
             }
+            self.last_error = ""
 
         async def login(self):
             hook = calls.get("login_hook")
             if hook is not None:
                 hook()
+            self.last_error = calls.get("auth_error", "")
             return calls["login_ok"]
 
     class FakeNavigator:
@@ -554,6 +558,30 @@ class TestStateHelpers:
         assert gui.status_var.get() == "正在停止…（等待当前步骤完成）"
         gui.log_text.insert.assert_called_once_with(dtg.tk.END, "收到停止请求…\n")
 
+    def test_stop_cancels_pending_captcha_dialog(self, gui):
+        gui._running = True
+        result = {"value": "half-typed"}
+        done = threading.Event()
+        gui._captcha_result = result
+        gui._captcha_done = done
+        gui._stop()
+        assert result["value"] is None
+        assert done.is_set()
+
+    def test_login_error_focuses_password_entry(self, gui):
+        gui.password_entry = MagicMock()
+        with patch.object(dtg.messagebox, "showerror") as err:
+            gui._handle_message("error", "登录失败：用户名或密码错误。")
+        err.assert_called_once()
+        gui.password_entry.focus_set.assert_called_once()
+        gui.password_entry.select_range.assert_called_once_with(0, dtg.tk.END)
+
+    def test_non_login_error_does_not_touch_password_entry(self, gui):
+        gui.password_entry = MagicMock()
+        with patch.object(dtg.messagebox, "showerror"):
+            gui._handle_message("error", "导航到付款池会计失败")
+        gui.password_entry.focus_set.assert_not_called()
+
     def test_select_path_sets_var(self, gui):
         with patch.object(dtg.filedialog, "askdirectory", return_value="D:/picked"):
             gui._select_path()
@@ -611,6 +639,26 @@ class TestPollQueue:
         assert gui._msg_queue.empty()
         gui.root.after.assert_called_once_with(200, gui._poll_queue)
 
+    def test_handler_exception_does_not_stop_polling(self, gui):
+        """单条消息处理异常不能让 after 轮询链断掉（否则只能重启程序）。"""
+        gui._append_log = MagicMock(side_effect=RuntimeError("界面渲染炸了"))
+        gui._msg_queue.put(("log", "会炸的消息"))
+        gui._msg_queue.put(("status", "仍然存活"))
+
+        with patch.object(dtg, "log_error") as log_error:
+            gui._poll_queue()
+
+        assert gui.status_var.get() == "仍然存活"
+        log_error.assert_called_once()
+        assert log_error.call_args[0][0] == "处理界面消息失败"
+        gui.root.after.assert_called_once_with(200, gui._poll_queue)
+        assert gui._msg_queue.empty()
+
+    def test_destroyed_root_does_not_propagate_tcl_error(self, gui):
+        gui.root.after.side_effect = dtg.tk.TclError("application has been destroyed")
+        gui._poll_queue()  # 不应抛异常
+        gui.root.after.assert_called_once_with(200, gui._poll_queue)
+
 
 # ---------------------------------------------------------------------------
 # _captcha_handler：竞态防护 / 返回值 / 清理
@@ -626,11 +674,12 @@ class TestCaptchaHandler:
             def put(self, item, *args, **kwargs):
                 if isinstance(item, tuple) and item[0] == "captcha":
                     # 回归点：入队 captcha 前 result/done 必须已就绪，
-                    # 否则主线程可能 set 到旧 Event 导致 3 分钟空等
+                    # 否则主线程可能 set 到旧 Event 导致空等
+                    payload = item[1]
                     observed["result_ready"] = gui._captcha_result is not None
                     observed["done_ready"] = gui._captcha_done is not None
-                    observed["file_exists"] = Path(item[1]).exists()
-                    observed["name"] = Path(item[1]).name
+                    observed["token_ready"] = payload["token"] == gui._captcha_token
+                    observed["file_exists"] = Path(payload["path"]).exists()
                     gui._captcha_result["value"] = "Ab12"
                     gui._captcha_done.set()
                 super().put(item, *args, **kwargs)
@@ -648,11 +697,28 @@ class TestCaptchaHandler:
         assert holder["value"] == "Ab12"
         assert observed["result_ready"] is True
         assert observed["done_ready"] is True
+        assert observed["token_ready"] is True
         assert observed["file_exists"] is True
-        assert observed["name"] == f"captcha_{os.getpid()}.png"
+        # 临时文件名唯一（不再使用固定 captcha_<pid>.png）
+        assert list(tmp_path.glob("captcha_*.png")) == []
         # 结束后清理临时文件与句柄
         assert gui._captcha_result is None
-        assert not (tmp_path / f"captcha_{os.getpid()}.png").exists()
+        assert gui._captcha_token is None
+
+    def test_refresh_sentinel_returned(self, gui, tmp_path, monkeypatch):
+        monkeypatch.setattr(dtg.tempfile, "gettempdir", lambda: str(tmp_path))
+
+        class ObservingQueue(queue_mod.Queue):
+            def put(self, item, *args, **kwargs):
+                if isinstance(item, tuple) and item[0] == "captcha":
+                    gui._captcha_result["value"] = auth_mod.CAPTCHA_REFRESH
+                    gui._captcha_done.set()
+                super().put(item, *args, **kwargs)
+
+        gui._msg_queue = ObservingQueue()
+        assert gui._captcha_handler(b"bytes") == auth_mod.CAPTCHA_REFRESH
+        assert gui._captcha_result is None
+        assert list(tmp_path.glob("captcha_*.png")) == []
 
     def test_cancel_returns_none(self, gui, tmp_path, monkeypatch):
         monkeypatch.setattr(dtg.tempfile, "gettempdir", lambda: str(tmp_path))
@@ -666,14 +732,14 @@ class TestCaptchaHandler:
         gui._msg_queue = ObservingQueue()
         assert gui._captcha_handler(b"bytes") is None
         assert gui._captcha_result is None
-        assert not (tmp_path / f"captcha_{os.getpid()}.png").exists()
+        assert list(tmp_path.glob("captcha_*.png")) == []
 
     def test_timeout_returns_none(self, gui, tmp_path, monkeypatch):
         monkeypatch.setattr(dtg.tempfile, "gettempdir", lambda: str(tmp_path))
 
         class TimeoutEvent:
             def wait(self, timeout=None):
-                return False  # 模拟 180s 超时
+                return False  # 模拟超时
 
             def set(self):
                 pass
@@ -684,9 +750,31 @@ class TestCaptchaHandler:
         monkeypatch.setattr(dtg.threading, "Event", lambda: TimeoutEvent())
         assert gui._captcha_handler(b"bytes") is None
         assert gui._captcha_result is None
-        assert not (tmp_path / f"captcha_{os.getpid()}.png").exists()
+        assert list(tmp_path.glob("captcha_*.png")) == []
         # 验证码图片消息仍在队列中（等待期投递）
         assert [m[0] for m in drain(gui._msg_queue)] == ["captcha"]
+
+    def test_old_request_timeout_does_not_clear_newer_request(self, gui, tmp_path,
+                                                              monkeypatch):
+        """旧请求超时清理时，不能把新请求的 result/token 清掉。"""
+        monkeypatch.setattr(dtg.tempfile, "gettempdir", lambda: str(tmp_path))
+        newer = {"value": "new"}
+
+        class SwappingEvent:
+            def wait(self, timeout=None):
+                # 模拟等待期间新一次登录请求已经建立了自己的弹窗状态
+                gui._captcha_result = newer
+                gui._captcha_token = "new-token"
+                return False
+
+            def set(self):
+                pass
+
+        monkeypatch.setattr(dtg.threading, "Event", lambda: SwappingEvent())
+        assert gui._captcha_handler(b"bytes") is None
+        assert gui._captcha_result is newer
+        assert gui._captcha_token == "new-token"
+        assert list(tmp_path.glob("captcha_*.png")) == []
 
     def test_write_failure_returns_none(self, gui, tmp_path, monkeypatch):
         monkeypatch.setattr(dtg.tempfile, "gettempdir", lambda: str(tmp_path))
@@ -697,6 +785,7 @@ class TestCaptchaHandler:
         assert log_error.call_args[0][0] == "保存验证码图片"
         assert gui._captcha_result is None
         assert gui._msg_queue.empty()
+        assert list(tmp_path.glob("captcha_*.png")) == []
 
 
 # ---------------------------------------------------------------------------
@@ -1066,6 +1155,20 @@ class TestAsyncJob:
         assert ("error", "登录失败，请检查用户名/密码/验证码") in msgs
         assert "saved" not in async_env
         assert async_env["closed"] is True
+
+    async def test_login_failure_surfaces_site_error(self, gui, tmp_path, async_env):
+        """网站的真实提示（如用户名或密码错误）必须透传到界面。"""
+        async_env["login_ok"] = False
+        async_env["auth_error"] = "用户名或密码错误。"
+        await gui._async_job(make_job(tmp_path))
+        msgs = drain(gui._msg_queue)
+        errors = [m for m in msgs if m[0] == "error"]
+        assert len(errors) == 1
+        message = errors[0][1]
+        assert "登录失败：用户名或密码错误。" in message
+        # 站点对验证码错误返回同一句提示，界面必须给出解释与防锁号提示
+        assert "验证码" in message
+        assert "临时锁定" in message
 
     async def test_login_failure_when_stopped(self, gui, tmp_path, async_env):
         async_env["login_ok"] = False

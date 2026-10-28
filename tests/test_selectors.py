@@ -69,6 +69,13 @@ class TestAuthDomain:
         for sel in login_button:
             assert isinstance(sel, str)
 
+    def test_success_indicator_excludes_login_page_header(self):
+        """登录页自身也有可见页头，成功标识不能包含 .header/#header。"""
+        indicators = SELECTORS["AUTH"]["success_indicator"]
+        assert ".header" not in indicators
+        assert "#header" not in indicators
+        assert not any("header" in sel.lower() for sel in indicators)
+
 
 class TestTableDomain:
     """验证 TABLE 域的关键选择器组和参数化占位符。"""
