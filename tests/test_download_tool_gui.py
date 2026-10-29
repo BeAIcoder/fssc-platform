@@ -202,12 +202,24 @@ def async_env(gui, monkeypatch):
     class FakeNavigator:
         def __init__(self, bm, username=None, password=None):
             calls["nav_init"] = {"username": username, "password": password}
+            self.failed_stage = ""
+            self.last_error = ""
 
         async def navigate_to_target(self):
             hook = calls.get("nav_hook")
             if hook is not None:
                 hook()
+            stage, detail = calls.get("nav_error", ("", ""))
+            self.failed_stage, self.last_error = stage, detail
             return calls["nav_ok"]
+
+        def failure_message(self, target="付款池会计"):
+            msg = f"导航到{target}失败"
+            if self.failed_stage:
+                msg = f"导航到{target}失败（{self.failed_stage}阶段）"
+            if self.last_error:
+                msg += f"：\n{self.last_error}"
+            return msg
 
     class FakeDownloader:
         def __init__(self, bm, **kwargs):
@@ -1190,6 +1202,20 @@ class TestAsyncJob:
         msgs = drain(gui._msg_queue)
         assert ("error", "导航到付款池会计失败") in msgs
         assert "saved" not in async_env
+
+    async def test_navigation_failure_shows_real_reason(self, gui, tmp_path,
+                                                       async_env):
+        # 失败阶段与网络原因必须透传到弹窗，而不是笼统的"导航失败"
+        async_env["nav_ok"] = False
+        async_env["nav_error"] = (
+            "财务共享平台",
+            "无法连接 fssc.example.com:80（连接超时）",
+        )
+        await gui._async_job(make_job(tmp_path))
+        errors = [m for m in drain(gui._msg_queue) if m[0] == "error"]
+        assert len(errors) == 1
+        assert "财务共享平台阶段" in errors[0][1]
+        assert "连接超时" in errors[0][1]
 
     async def test_navigation_failure_when_stopped(self, gui, tmp_path,
                                                    async_env):

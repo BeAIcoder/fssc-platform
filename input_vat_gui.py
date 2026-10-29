@@ -491,7 +491,7 @@ class InputVatGUI:
                             password=job["password"])
             self._log("正在进入付款池会计…")
             if not await nav.navigate_to_target():
-                self._msg_queue.put(("error", "导航到付款池会计失败"))
+                self._msg_queue.put(("error", nav.failure_message()))
                 return
             if self._stop_event.is_set():
                 self._msg_queue.put(("stopped", "任务已停止（导航完成后立即响应）"))

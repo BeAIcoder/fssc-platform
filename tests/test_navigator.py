@@ -8,8 +8,9 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
-from navigator import Navigator
+from navigator import Navigator, _tcp_reachable as real_tcp_reachable
 from ui_selectors import SELECTORS
 
 
@@ -79,6 +80,13 @@ def mock_bm(mock_page):
 def navigator(mock_bm):
     """创建 Navigator 实例。"""
     return Navigator(mock_bm)
+
+
+@pytest.fixture(autouse=True)
+def _stub_preflight():
+    """单元测试不真连网络：默认 TCP 预检视为可达。"""
+    with patch("navigator._tcp_reachable", return_value=(True, "")) as mock_reachable:
+        yield mock_reachable
 
 
 # ---------------------------------------------------------------------------
@@ -289,3 +297,115 @@ class TestNavigatorGoToPendingPaymentPool:
             result = await navigator.go_to_pending_payment_pool()
 
         assert result is False
+
+
+class TestNetworkErrorHandling:
+    """链路级失败（超时/断连）的预检、重试与错误透传。"""
+
+    def test_network_error_code_and_classification(self):
+        """Chromium 网络错误码能被正确提取并分类为可重试。"""
+        from navigator import _is_transient_network_error, _network_error_code
+
+        timeout_exc = PlaywrightError(
+            "Page.goto: net::ERR_CONNECTION_TIMED_OUT at http://fssc.test/login\nCall log:"
+        )
+        assert _network_error_code(timeout_exc) == "ERR_CONNECTION_TIMED_OUT"
+        assert _is_transient_network_error(timeout_exc) is True
+
+        # 业务失败/无网络码：不重试
+        assert _is_transient_network_error(PlaywrightError("Timeout 30000ms exceeded")) is False
+
+    def test_tcp_reachable_rejects_empty_host(self):
+        """空地址直接判不可达，不发网络请求。"""
+        # 用模块导入时拿到的原函数（autouse fixture 会把 navigator._tcp_reachable 换成桩）
+        ok, reason = real_tcp_reachable("", 80, 1)
+        assert ok is False
+        assert "地址为空" in reason
+
+    def test_failure_message_contains_stage_and_detail(self, navigator):
+        """失败文案同时给出阶段与原因，供 GUI 直接展示。"""
+        navigator._fail("财务共享平台", "无法连接 fssc.test:80（连接超时）", network=True)
+
+        message = navigator.failure_message()
+
+        assert "财务共享平台阶段" in message
+        assert "fssc.test:80" in message
+
+    @pytest.mark.asyncio
+    async def test_preflight_failure_reports_actionable_error(
+        self, navigator, mock_page, monkeypatch, _stub_preflight
+    ):
+        """TCP 预检不通时：重试后失败，last_error 说明主机/端口与网络原因。"""
+        monkeypatch.setattr("config.FSSC_NAV_RETRY_ATTEMPTS", 2)
+        monkeypatch.setattr("config.FSSC_NAV_RETRY_BASE_WAIT", 0)
+        monkeypatch.setattr("navigator.PORTAL_URL", "http://portal.test")
+        monkeypatch.setattr("navigator.FSSC_BASE_URL", "http://fssc.test")
+        _stub_preflight.return_value = (False, "连接超时")
+
+        mock_page.url = "http://portal.test/portal/index.jsp"
+        token_response = AsyncMock()
+        token_response.json = AsyncMock(return_value={"success": True, "data": "tok"})
+        mock_page.request.post = AsyncMock(return_value=token_response)
+
+        result = await navigator.go_to_financial_platform()
+
+        assert result is False
+        assert navigator.failed_stage == "财务共享平台"
+        assert navigator.network_error is True
+        assert "无法连接" in navigator.last_error
+        assert "连接超时" in navigator.last_error
+        assert "fssc" in navigator.last_error
+        # 预检按配置次数重试
+        assert _stub_preflight.call_count == 2
+        # 预检未通过时不应进入浏览器导航
+        mock_page.goto.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_goto_transient_error_retries_and_succeeds(
+        self, navigator, mock_page, monkeypatch, _stub_preflight
+    ):
+        """浏览器导航报 ERR_CONNECTION_TIMED_OUT 时应重试并最终成功。"""
+        monkeypatch.setattr("config.FSSC_NAV_RETRY_ATTEMPTS", 2)
+        monkeypatch.setattr("config.FSSC_NAV_RETRY_BASE_WAIT", 0)
+        monkeypatch.setattr("navigator.PORTAL_URL", "http://portal.test")
+        monkeypatch.setattr("navigator.FSSC_BASE_URL", "http://fssc.test")
+
+        mock_page.url = "http://portal.test/portal/index.jsp"
+        token_response = AsyncMock()
+        token_response.json = AsyncMock(return_value={"success": True, "data": "tok"})
+        mock_page.request.post = AsyncMock(return_value=token_response)
+
+        first_error = PlaywrightError(
+            "Page.goto: net::ERR_CONNECTION_TIMED_OUT at http://fssc.test/login/checkLogin/tok"
+        )
+        mock_page.goto = AsyncMock(side_effect=[first_error, None])
+
+        with patch.object(navigator, "_verify_page", new_callable=AsyncMock) as mock_verify:
+            mock_verify.return_value = True
+            result = await navigator.go_to_financial_platform()
+
+        assert result is True
+        assert mock_page.goto.await_count == 2
+        assert navigator.last_error == ""
+
+    @pytest.mark.asyncio
+    async def test_navigate_to_target_skips_recovery_on_network_failure(
+        self, navigator, mock_page
+    ):
+        """链路级失败已内部重试过，导航链不再整体重跑一遍。"""
+
+        async def fake_go_fssc():
+            navigator._fail("财务共享平台", "无法连接 fssc.test:80（连接超时）", network=True)
+            return False
+
+        with patch.object(navigator._auth, "is_logged_in", new_callable=AsyncMock) as mock_is_logged_in, \
+             patch.object(navigator, "go_to_financial_platform", side_effect=fake_go_fssc) as mock_go_fssc, \
+             patch("navigator.recover_from_error", new_callable=AsyncMock) as mock_recover:
+
+            mock_is_logged_in.return_value = True
+            result = await navigator.navigate_to_target()
+
+        assert result is False
+        assert mock_go_fssc.await_count == 1
+        mock_recover.assert_not_awaited()
+        assert "财务共享平台阶段" in navigator.failure_message()

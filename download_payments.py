@@ -1101,7 +1101,7 @@ async def main_async(args: argparse.Namespace) -> None:
             return
         nav = Navigator(bm)
         if not await nav.navigate_to_target():
-            log_error("下载", "导航到付款池会计失败")
+            log_error("下载", nav.failure_message())
             return
 
         sources = None

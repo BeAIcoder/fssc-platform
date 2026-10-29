@@ -94,6 +94,11 @@ UI_ELEMENT_TIMEOUT_MS = int(os.getenv("UI_ELEMENT_TIMEOUT_MS", "5000")) # 元素
 UI_SCREENSHOT_TIMEOUT_MS = int(os.getenv("UI_SCREENSHOT_TIMEOUT_MS", "15000")) # 截图超时
 UI_LOAD_TIMEOUT_MS = int(os.getenv("UI_LOAD_TIMEOUT_MS", "20000"))      # 页面加载超时
 
+# --- FSSC 导航链路重试（网络超时/断连时自动退避重试，避免单次抖动导致整单失败）---
+FSSC_NAV_RETRY_ATTEMPTS = int(os.getenv("FSSC_NAV_RETRY_ATTEMPTS", "3"))      # 打开 FSSC 最大尝试次数
+FSSC_NAV_RETRY_BASE_WAIT = float(os.getenv("FSSC_NAV_RETRY_BASE_WAIT", "3"))  # 退避基数（秒），按 3/6/12 递增
+FSSC_PREFLIGHT_TIMEOUT = float(os.getenv("FSSC_PREFLIGHT_TIMEOUT", "5"))      # TCP 预检超时（秒）
+
 # --- PDF 与打印 ---
 PDF_PRINTER = os.getenv("PDF_PRINTER", "Microsoft Print to PDF")
 

@@ -2152,7 +2152,7 @@ async def main_async(args: argparse.Namespace) -> dict:
             return {}
         nav = Navigator(bm, username=args.username, password=args.password)
         if not await nav.navigate_to_target():
-            log_error("进项台账", "导航到付款池会计失败")
+            log_error("进项台账", nav.failure_message())
             return {}
         sources = None
         if getattr(args, "sources", None):
