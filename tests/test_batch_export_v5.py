@@ -3,7 +3,7 @@
 import hashlib
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -163,3 +163,95 @@ class TestGetCategoryDir:
 
     def test_travel_keyword_chuchai(self):
         assert get_category_dir("出差申请") == "差旅"
+
+
+class TestDownloadAttachmentsDedup:
+    """附件下载去重：同 URL、同字节、跨记录缓存。"""
+
+    class _Resp:
+        def __init__(self, content, status=200):
+            self.content = content
+            self.status_code = status
+
+    def _exporter(self):
+        from batch_export_v5 import BatchExporterV5
+        from unittest.mock import MagicMock
+        return BatchExporterV5(MagicMock())
+
+    def _patch_session(self, payloads):
+        """payloads: url -> bytes；返回 (patcher, session_mock)。"""
+        session = MagicMock()
+
+        def fake_get(url, timeout=None):
+            if url not in payloads:
+                return self._Resp(b"", status=404)
+            return self._Resp(payloads[url])
+
+        session.get.side_effect = fake_get
+        return patch("batch_export_v5.requests.Session", return_value=session), session
+
+    def test_same_url_downloaded_once(self, tmp_path):
+        """同一 URL 在一次调用里只下载、只保存一次。"""
+        pdf = b"%PDF-1.4 fake"
+        patcher, session = self._patch_session({"http://x/a.pdf": pdf})
+        exporter = self._exporter()
+        with patcher:
+            files = exporter.download_attachments(
+                [{"url": "http://x/a.pdf", "name": "发票A.pdf"},
+                 {"url": "http://x/a.pdf", "name": "发票A.pdf"}],
+                str(tmp_path), "http://x/detail",
+            )
+        assert len(files) == 1
+        assert session.get.call_count == 1
+
+    def test_same_bytes_different_url_kept_once(self, tmp_path):
+        """不同 URL 但字节相同：只保留第一份。"""
+        pdf = b"%PDF-1.4 same"
+        patcher, session = self._patch_session({
+            "http://x/a.pdf": pdf,
+            "http://x/b.pdf": pdf,
+        })
+        exporter = self._exporter()
+        with patcher:
+            files = exporter.download_attachments(
+                [{"url": "http://x/a.pdf", "name": "附件A.pdf"},
+                 {"url": "http://x/b.pdf", "name": "附件B.pdf"}],
+                str(tmp_path), "http://x/detail",
+            )
+        assert len(files) == 1
+        assert session.get.call_count == 2  # 下载了两次，但只落盘一份
+
+    def test_cache_reused_across_records(self, tmp_path):
+        """run 级缓存：后续记录遇到同一 URL 不再走网络。"""
+        pdf = b"%PDF-1.4 cached"
+        patcher, session = self._patch_session({"http://x/c.pdf": pdf})
+        exporter = self._exporter()
+        cache_dir = tmp_path / "cache"
+        with patcher:
+            exporter.set_download_cache(cache_dir)
+            first = exporter.download_attachments(
+                [{"url": "http://x/c.pdf", "name": "合同.pdf"}],
+                str(tmp_path / "rec1"), "http://x/detail",
+            )
+            second = exporter.download_attachments(
+                [{"url": "http://x/c.pdf", "name": "合同.pdf"}],
+                str(tmp_path / "rec2"), "http://x/detail",
+            )
+        assert len(first) == 1 and len(second) == 1
+        assert session.get.call_count == 1
+        assert Path(second[0]).read_bytes() == pdf
+
+        exporter.clear_download_cache()
+        assert not cache_dir.exists()
+
+    def test_non_pdf_payload_discarded(self, tmp_path):
+        """声明为 PDF 却返回登录页 HTML 的附件必须丢弃（防止假 PDF）。"""
+        patcher, _session = self._patch_session(
+            {"http://x/fake.pdf": b"<html>login</html>"})
+        exporter = self._exporter()
+        with patcher:
+            files = exporter.download_attachments(
+                [{"url": "http://x/fake.pdf", "name": "附件.pdf"}],
+                str(tmp_path), "http://x/detail",
+            )
+        assert files == []

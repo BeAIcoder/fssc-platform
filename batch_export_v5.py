@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import sys
 import hashlib
 from pathlib import Path
@@ -122,6 +123,21 @@ class BatchExporterV5:
     def __init__(self, bm: BrowserManager):
         self._bm = bm
         self._page = None
+        # 跨记录附件缓存：同一 URL 在整次任务里只走一次网络（附件是静态文件）
+        self._url_cache: dict[str, Path] = {}
+        self._cache_dir: Path | None = None
+
+    def set_download_cache(self, cache_dir) -> None:
+        """启用跨记录附件缓存目录（按 URL 复用已下载文件）。"""
+        self._cache_dir = Path(cache_dir)
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+
+    def clear_download_cache(self) -> None:
+        """清空跨记录缓存（任务结束调用，避免长期占用磁盘）。"""
+        self._url_cache.clear()
+        if self._cache_dir and self._cache_dir.exists():
+            shutil.rmtree(self._cache_dir, ignore_errors=True)
+        self._cache_dir = None
 
     async def get_page(self):
         if self._page is None or self._page.is_closed():
@@ -378,52 +394,107 @@ class BatchExporterV5:
         return "attachment"
 
     def download_attachments(self, attachments: list, save_dir: str, detail_url: str) -> list:
+        """下载一条记录的全部附件，按 URL 与内容指纹跳过重复。
+
+        去重口径（2026-10-29）：
+        1. 同一 URL 在一次调用内只下载一次——平台会把同一附件同时挂在
+           附件区/发票区，重复下载会产出 name.pdf + name_1.pdf 两份并重复合并
+        2. 不同 URL 但字节完全相同（sha256 一致）的附件只保留第一份
+        3. 跨记录：同一 URL 命中 run 级缓存（set_download_cache）时不再走网络
+        """
         session = requests.Session()
         session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
             'Referer': detail_url,
         })
         downloaded = []
+        seen_urls: set[str] = set()
+        seen_digests: dict[str, str] = {}
+
         for att in attachments:
             url = att["url"]
             name = sanitize_filename(att["name"])
             ext = os.path.splitext(url.split('?')[0])[1]
             if not ext:
                 ext = '.pdf'
-            if not name.endswith(ext):
+            if not name.lower().endswith(ext.lower()):
                 name = name + ext
+
+            if url in seen_urls:
+                log_operation("下载附件", f"跳过重复链接: {name}")
+                continue
+            seen_urls.add(url)
 
             # 按类型分类到子目录
             att_type = self._classify_attachment(name, url)
             type_subdir = os.path.join(save_dir, att_type)
             os.makedirs(type_subdir, exist_ok=True)
-            filepath = os.path.join(type_subdir, name)
 
+            content = None
+            cached = self._url_cache.get(url)
+            if cached is not None and cached.exists():
+                content = cached.read_bytes()
+                log_operation("下载附件", f"复用缓存: {name} ({len(content)} bytes)")
+            else:
+                try:
+                    resp = session.get(url, timeout=config.DOWNLOAD_TIMEOUT_MS // 1000)
+                except Exception as e:
+                    log_error(f"下载 {name}", e)
+                    continue
+                if resp.status_code != 200:
+                    log_error("下载附件", f"{name} - HTTP {resp.status_code}")
+                    continue
+                content = resp.content
+
+            # 内容校验：声明为 PDF 的附件必须真的是 PDF——
+            # 鉴权失效时服务器会返回登录页 HTML，直接存成 .pdf
+            # 会产出"能下载但打不开"的假附件
+            if ext.lower() == ".pdf" and not content.startswith(b"%PDF"):
+                log_error("下载附件",
+                          f"{name} - 内容非PDF(疑似登录页/错误页)，已丢弃")
+                continue
+
+            digest = hashlib.sha256(content).hexdigest()
+            if digest in seen_digests:
+                log_operation(
+                    "下载附件",
+                    f"跳过重复内容: {name}（与 {seen_digests[digest]} 字节相同）",
+                )
+                continue
+            seen_digests[digest] = name
+
+            if cached is None:
+                self._remember_download(url, digest, content, ext)
+
+            filepath = os.path.join(type_subdir, name)
             counter = 1
             while os.path.exists(filepath):
                 base, ext2 = os.path.splitext(filepath)
                 filepath = f"{base}_{counter}{ext2}"
                 counter += 1
             try:
-                resp = session.get(url, timeout=config.DOWNLOAD_TIMEOUT_MS // 1000)
-                if resp.status_code == 200:
-                    content = resp.content
-                    # 内容校验：声明为 PDF 的附件必须真的是 PDF——
-                    # 鉴权失效时服务器会返回登录页 HTML，直接存成 .pdf
-                    # 会产出"能下载但打不开"的假附件
-                    if ext.lower() == ".pdf" and not content.startswith(b"%PDF"):
-                        log_error("下载附件",
-                                  f"{name} - 内容非PDF(疑似登录页/错误页)，已丢弃")
-                        continue
-                    with Path(filepath).open('wb') as f:
-                        f.write(content)
-                    downloaded.append(filepath)
-                    log_operation("下载附件", f"OK [{att_type}] {name} ({len(content)} bytes)")
-                else:
-                    log_error("下载附件", f"{name} - HTTP {resp.status_code}")
+                with Path(filepath).open('wb') as f:
+                    f.write(content)
+                downloaded.append(filepath)
+                log_operation("下载附件", f"OK [{att_type}] {name} ({len(content)} bytes)")
             except Exception as e:
-                log_error(f"下载 {name}", e)
+                log_error(f"保存 {name}", e)
         return downloaded
+
+    def _remember_download(self, url: str, digest: str, content: bytes, ext: str) -> None:
+        """把下载内容写入 run 级缓存并登记 URL，供后续记录复用。"""
+        if not self._cache_dir:
+            return
+        try:
+            cache_path = self._cache_dir / f"{digest[:32]}{ext.lower()}"
+            if not cache_path.exists():
+                tmp = cache_path.with_name(cache_path.name + ".part")
+                with tmp.open("wb") as f:
+                    f.write(content)
+                os.replace(str(tmp), str(cache_path))
+            self._url_cache[url] = cache_path
+        except Exception as e:
+            log_error("写附件缓存失败", e)
 
     async def close_detail(self):
         page = await self.get_page()

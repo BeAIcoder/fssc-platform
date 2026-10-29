@@ -599,6 +599,30 @@ class TestStateHelpers:
             gui._select_path()
         assert gui.path_var.get() == "D:/picked"
 
+    def test_open_output_dir_creates_and_opens(self, gui, tmp_path):
+        """打开目录：缺失时先创建，再用系统默认方式打开。"""
+        target = tmp_path / "out" / "2609"
+        gui.path_var = FakeVar(str(target))
+        with patch.object(dtg.os, "startfile", create=True) as startfile:
+            gui._open_output_dir()
+        assert target.is_dir()
+        startfile.assert_called_once_with(str(target))
+
+    def test_open_output_dir_reports_error(self, gui, tmp_path):
+        """打开失败时弹错误框，不抛出。"""
+        gui.path_var = FakeVar(str(tmp_path / "out"))
+        with patch.object(dtg.os, "startfile", create=True, side_effect=OSError("no shell")), \
+             patch.object(dtg.messagebox, "showerror") as err:
+            gui._open_output_dir()
+        err.assert_called_once()
+
+    def test_resolve_output_dir_relative_existing(self, gui, tmp_path, monkeypatch):
+        """相对路径优先落到工作目录下的同名目录。"""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "output").mkdir()
+        gui.path_var = FakeVar("output")
+        assert gui._resolve_output_dir() == tmp_path / "output"
+
     def test_select_path_empty_keeps_value(self, gui, tmp_path):
         original = str(tmp_path / "out")
         gui.path_var.set(original)

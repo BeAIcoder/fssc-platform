@@ -246,22 +246,27 @@ _WATERMARK_RE = re.compile(
 
 
 def _page_fingerprint_sequence(pdf: Path) -> str | None:
-    """计算 PDF 逐页文本指纹序列，用于跨文件内容去重。
+    """计算 PDF 逐页内容指纹序列，用于跨文件内容去重。
 
-    返回各页文本 MD5 拼接的字符串；无法解析返回 None。
+    每页按内容形态取指纹：
+    - 有文本层：清掉整行水印词后文本的 SHA-256
+    - 无文本层但含内嵌图片（扫描件）：72dpi 灰度渲染像素的 SHA-256
+    - 纯空白页 / 纯文本水印页：跳过，不参与指纹
 
-    注意：**低信息量页不参与指纹**——
-    1. 空文本页（纯图片/扫描附件页）的 get_text() 返回空串，所有空页 MD5 相同
-    2. 纯水印页（如扫描 APP 的「扫描全能王 创建」页脚）去除水印词后无实质内容，
-       不同附件的水印页指纹相同——两份页数相同的不同水印扫描件会被误判同内容
-       而误删（2026-09-19 产出物体检发现的水印页场景）
-    两类页都跳过（宁重复不丢失，与 v3.6.1 口径一致）。
+    扫描件参与指纹（2026-10-29）：此前只对文本页取指纹，纯扫描附件
+    （无文本层）一律跳过，同一附件被平台重复列出或重复下载时无法识别，
+    会整份重复并入同一 PDF。改为对含图片的页做像素指纹后，重复扫描件
+    按页序比对即可精确判重；像素指纹取整页渲染结果，不受 PDF 生成时间、
+    压缩参数影响。
+
+    纯文本水印页仍按原口径跳过：水印页长相相同，无法区分不同扫描件的
+    水印页，宁重复不丢失（与 v3.6.1 口径一致）。
 
     Args:
         pdf: PDF 文件路径。
 
     Returns:
-        逐页指纹拼接串（低信息量页被跳过）。
+        逐页指纹拼接串（低信息量页被跳过）；无法解析返回 None。
     """
     import hashlib
 
@@ -271,16 +276,30 @@ def _page_fingerprint_sequence(pdf: Path) -> str | None:
         try:
             hashes = []
             for i in range(doc.page_count):
-                text = doc[i].get_text().strip()
-                if not text:
-                    continue  # 空文本页（图片/扫描件）不参与指纹
-                # 按行去水印：含水印词的整行删除（水印行如「扫描全能王 创建」）
-                lines = [ln for ln in text.splitlines()
-                         if not _WATERMARK_RE.search(ln)]
-                cleaned = "\n".join(lines).strip()
-                if not cleaned:
-                    continue  # 纯水印页不参与指纹
-                hashes.append(hashlib.md5(cleaned.encode("utf-8", "ignore")).hexdigest())
+                page = doc[i]
+                text = page.get_text().strip()
+                if text:
+                    # 按行去水印：含水印词的整行删除（水印行如「扫描全能王 创建」）
+                    cleaned = "\n".join(
+                        ln for ln in text.splitlines()
+                        if not _WATERMARK_RE.search(ln)
+                    ).strip()
+                    if cleaned:
+                        hashes.append(
+                            "T" + hashlib.sha256(cleaned.encode("utf-8", "ignore")).hexdigest()
+                        )
+                        continue
+
+                # 无实质文本：仅扫描件（含内嵌图片）参与像素指纹
+                if not page.get_images(full=True):
+                    continue
+
+                pix = page.get_pixmap(dpi=72, colorspace=fitz.csGRAY, alpha=False)
+                data = pix.samples
+                if not data or max(data) - min(data) < 8:
+                    continue  # 空白页（白纸/纯色）不参与指纹
+                labeled = f"{pix.width}x{pix.height}|".encode("ascii") + data
+                hashes.append("R" + hashlib.sha256(labeled).hexdigest())
             return "|".join(hashes)
         finally:
             doc.close()
@@ -862,6 +881,14 @@ class PaymentDownloader:
         self.tmp_root.mkdir(parents=True, exist_ok=True)
         self.out_root.mkdir(parents=True, exist_ok=True)
 
+        # run 级附件缓存：同一 URL 只下载一次，供后续记录复用；
+        # 上一轮异常退出可能留下缓存，先清掉避免占用磁盘
+        import shutil
+        cache_dir = self.tmp_root / "_attachment_cache"
+        if cache_dir.exists():
+            shutil.rmtree(cache_dir, ignore_errors=True)
+        self._exporter.set_download_cache(cache_dir)
+
         results = []
 
         # ── 发票补录单：独立查询页链路 ──
@@ -964,6 +991,11 @@ class PaymentDownloader:
                         log_error(f"记录 {doc_no} 重试异常", e2)
                 results.append(r)
 
+        # 任务结束清理缓存（合并已全部完成，缓存不再需要）
+        try:
+            self._exporter.clear_download_cache()
+        except Exception as e:
+            log_error("清理附件缓存", e)
         return results
 
     async def _recover_source_list(self, source: str) -> None:

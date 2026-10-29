@@ -104,8 +104,16 @@
 | `application_exporter.py` | 申请单及审批表导出 |
 | `pdf_merger.py` | PDF 合并 |
 | `worker_agent.py` | 单条记录完整流水线 |
-| `batch_export_v5.py` | V5 批量导出核心（被 download_payments 复用） |
-| `download_payments.py` | 按项目-标题下载付款单+审批附件（实际支付日期筛选，8种来源——发票补录单分流至 invoice_supplement，页指纹去重） |
+| `batch_export_v5.py` | V5 批量导出核心（被 download_payments 复用；附件下载按 URL/内容指纹去重，跨记录复用缓存） |
+| `download_payments.py` | 按项目-标题下载付款单+审批附件（实际支付日期筛选，8种来源——发票补录单分流至 invoice_supplement；页指纹去重，扫描件按像素指纹参与） |
+
+**重复附件三层去重（2026-10-29）**：
+
+1. **下载端·同 URL**：一条记录内同一 URL 只下载一次（平台常把同一附件同时挂在附件区与发票区，旧逻辑会存成 `name.pdf` + `name_1.pdf`）。
+2. **下载端·同内容**：不同 URL 但字节 SHA-256 相同只落盘第一份；同一 URL 在整次任务内命中 run 级缓存（`output/payments_tmp/_attachment_cache`），不再走网络。
+3. **合并端·页指纹**：整份文件逐页比对——有文本层的页用清洗文本（整行去水印）SHA-256，无文本层的扫描页用 72dpi 灰度渲染像素 SHA-256，空白页/纯水印文本页跳过；指纹序列相同的附件只并入一份。
+
+跨单据的相同页（如同一份合同被两笔付款引用）**不删除**——每个单据的合并件必须能独立作为完整凭证。视觉相近但像素不同的页面（合同不同页、同类版式票据）不参与判重，宁重复不误删。
 
 ### 4.5 台账 + 银行回单
 
@@ -242,6 +250,9 @@ python run_platform.py --ci                   # 完整 CI
 | `UI_CLICK_TIMEOUT_MS` | ❌ | 点击/选择超时(默认3000ms) |
 | `UI_ELEMENT_TIMEOUT_MS` | ❌ | 元素等待超时(默认5000ms) |
 | `UI_SCREENSHOT_TIMEOUT_MS` | ❌ | 截图超时(默认15000ms) |
+| `FSSC_NAV_RETRY_ATTEMPTS` | ❌ | 打开 FSSC 最大尝试次数(默认3) |
+| `FSSC_NAV_RETRY_BASE_WAIT` | ❌ | 链路重试退避基数(默认3s，按 3/6/12 递增) |
+| `FSSC_PREFLIGHT_TIMEOUT` | ❌ | FSSC TCP 预检超时(默认5s) |
 | `UI_LOAD_TIMEOUT_MS` | ❌ | 页面加载超时(默认20000ms) |
 | `DEFAULT_TIMEOUT_MS` | ❌ | 页面操作默认超时(默认30000ms) |
 | `DOWNLOAD_TIMEOUT_MS` | ❌ | 文件下载超时(默认60000ms) |

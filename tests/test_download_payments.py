@@ -271,6 +271,56 @@ class TestDeduplicateByContent:
         # 修复后：空页跳过，指纹都为空串 → 都保留（无文本可去重）
         assert len(unique) == 2, f"纯图片附件被误删: {unique}"
 
+    def _make_scan_pdf(self, path, seed=0, pages=1, blank_tail=0):
+        """生成扫描件式 PDF：整页一张非均匀图片（无文本层），可带空白尾页。"""
+        import fitz
+
+        w = h = 64
+        samples = bytes(
+            (i * 7 + j * 13 + seed) % 256
+            for j in range(h) for i in range(w) for _ in range(3)
+        )
+        pix = fitz.Pixmap(fitz.csRGB, w, h, samples, False)
+        png = pix.tobytes("png")
+        doc = fitz.open()
+        for _ in range(pages):
+            page = doc.new_page()
+            page.insert_image(page.rect, stream=png)
+        for _ in range(blank_tail):
+            doc.new_page()
+        doc.save(str(path))
+        doc.close()
+
+    def test_scan_duplicates_deduped_by_render(self, tmp_path):
+        """同一扫描件（无文本层）重复下载的两份应按像素指纹判重。"""
+        a = tmp_path / "附件.pdf"
+        a1 = tmp_path / "附件_1.pdf"
+        self._make_scan_pdf(a, seed=0)
+        self._make_scan_pdf(a1, seed=0)
+
+        unique = dp.deduplicate_by_content([a, a1])
+        assert unique == [a]
+
+    def test_different_scans_kept(self, tmp_path):
+        """不同扫描件像素不同，不得误判重复。"""
+        a = tmp_path / "扫描A.pdf"
+        b = tmp_path / "扫描B.pdf"
+        self._make_scan_pdf(a, seed=0)
+        self._make_scan_pdf(b, seed=97)
+
+        unique = dp.deduplicate_by_content([a, b])
+        assert unique == [a, b]
+
+    def test_scan_with_blank_page_still_deduped(self, tmp_path):
+        """空白页不参与指纹：同一扫描件多一页空白，仍判为重复（空白无信息量）。"""
+        a = tmp_path / "A.pdf"
+        b = tmp_path / "B.pdf"
+        self._make_scan_pdf(a, seed=0, pages=1)
+        self._make_scan_pdf(b, seed=0, pages=1, blank_tail=1)
+
+        unique = dp.deduplicate_by_content([a, b])
+        assert unique == [a]
+
 
 class TestCustomTargetCodes:
     """GUI 自定义项目白名单。"""

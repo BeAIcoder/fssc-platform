@@ -172,6 +172,7 @@ class DownloadToolGUI:
         self.path_var = tk.StringVar(value=str(OUTPUT_DIR))
         ttk.Entry(row3, textvariable=self.path_var, width=60).pack(side=tk.LEFT, padx=6)
         ttk.Button(row3, text="选择…", command=self._select_path).pack(side=tk.LEFT)
+        ttk.Button(row3, text="打开目录", command=self._open_output_dir).pack(side=tk.LEFT, padx=(6, 0))
 
         row4 = ttk.Frame(out)
         row4.pack(fill=tk.X, pady=2)
@@ -234,6 +235,32 @@ class DownloadToolGUI:
         path = filedialog.askdirectory(title="选择保存路径")
         if path:
             self.path_var.set(path)
+
+    def _resolve_output_dir(self) -> Path:
+        """解析界面保存路径：绝对路径原样；相对路径按工作目录/exe 目录取实际存在者。"""
+        raw = self.path_var.get().strip() or str(OUTPUT_DIR)
+        p = Path(raw)
+        if p.is_absolute():
+            return p
+        cwd_candidate = Path.cwd() / p
+        if cwd_candidate.exists():
+            return cwd_candidate
+        base_candidate = Path(config.BASE_DIR) / p
+        return base_candidate if base_candidate.exists() else cwd_candidate
+
+    def _open_output_dir(self) -> None:
+        """在资源管理器中打开当前保存路径（不存在则先创建）。"""
+        target = self._resolve_output_dir()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            opener = getattr(os, "startfile", None)
+            if opener is None:
+                messagebox.showinfo("保存路径", str(target))
+                return
+            opener(str(target))
+            self._append_log(f"已打开目录: {target}")
+        except Exception as e:
+            messagebox.showerror("打开目录失败", f"{target}\n{e}")
 
     def _append_log(self, line: str) -> None:
         self.log_text.config(state=tk.NORMAL)
