@@ -269,11 +269,19 @@ class DataExtractor:
             # （排序、隐藏行、汇总行被过滤等），因此按单据编号匹配而非按索引匹配
             # 增加重试：如果首次获取为空，可能数据尚未加载完成
             raw_data: list = []
-            for raw_attempt in range(3):
+            # 2026-12 修复：大分页 refreshOptions 后表格重新渲染有延迟，
+            # 原实现只等 2×1s，11-16 合同分摊 9/9 条拿不到 getData，
+            # source_document_type/id 全缺。改为最多 6 次指数退避（约 8s）。
+            raw_wait = 0.5
+            raw_max_attempts = 6
+            for raw_attempt in range(raw_max_attempts):
                 try:
                     raw_data = await page.evaluate(
                         """() => {
-                            const table = $('#payment_table');
+                            let table = $('#payment_table');
+                            if (!table.length) {
+                                table = $('.fixed-table-body table').first();
+                            }
                             if (table.length && typeof table.bootstrapTable === 'function') {
                                 return table.bootstrapTable('getData') || [];
                             }
@@ -283,13 +291,18 @@ class DataExtractor:
                     raw_data = raw_data or []
                     if raw_data:
                         break
-                    if raw_attempt < 2:
-                        log_operation("合并表格原始数据", f"第 {raw_attempt + 1} 次获取为空，等待重试")
-                        await asyncio.sleep(config.UI_SHORT_WAIT)
+                    if raw_attempt < raw_max_attempts - 1:
+                        log_operation(
+                            "合并表格原始数据",
+                            f"第 {raw_attempt + 1} 次获取为空，{raw_wait:.1f}s 后重试",
+                        )
+                        await asyncio.sleep(raw_wait)
+                        raw_wait = min(raw_wait * 2, 2.0)
                 except Exception as e:
-                    if raw_attempt < 2:
+                    if raw_attempt < raw_max_attempts - 1:
                         log_error("合并表格原始数据获取失败，准备重试", e)
-                        await asyncio.sleep(config.UI_SHORT_WAIT)
+                        await asyncio.sleep(raw_wait)
+                        raw_wait = min(raw_wait * 2, 2.0)
                     else:
                         log_error("合并表格原始数据获取失败，已用完所有重试", e)
 

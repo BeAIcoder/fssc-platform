@@ -83,6 +83,13 @@ hiddenimports += [
     "openpyxl",
     # 发票补录单下载（独立查询页链路）
     "invoice_supplement",
+    # Word 附件转 PDF（utils.pdf_utils 的 COM 回退）
+    "win32com",
+    "win32com.client",
+    "win32com.client.dynamic",
+    "win32com.client.gencache",
+    "pythoncom",
+    "pywintypes",
 ]
 
 # ── 排除与收集例外 ──

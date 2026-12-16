@@ -17,16 +17,104 @@ PDF操作工具包 - utils/pdf_utils.py
 """
 
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import tempfile
 
 import fitz
 
 
+def _libreoffice_candidates() -> list[str]:
+    """LibreOffice 可执行文件候选（先常见安装路径，再 PATH）。"""
+    cands: list[str] = []
+    env_path = os.getenv("LIBREOFFICE_PATH", "").strip()
+    if env_path:
+        cands.append(env_path)
+    if os.name == "nt":
+        for base in (r"C:\Program Files\LibreOffice\program",
+                     r"C:\Program Files (x86)\LibreOffice\program"):
+            for exe in ("soffice.exe", "soffice.com"):
+                p = Path(base) / exe
+                cands.append(str(p))
+    cands.extend(["libreoffice", "soffice"])
+    return cands
+
+
+def _convert_with_libreoffice(docx_path: Path, tmp_dir: str) -> Path | None:
+    """调用 LibreOffice headless 转 PDF（不依赖 PATH）。"""
+    pdf_path = Path(tmp_dir) / (docx_path.stem + ".pdf")
+    for exe in _libreoffice_candidates():
+        if os.path.isabs(exe) and not Path(exe).exists():
+            continue
+        try:
+            result = subprocess.run(
+                [exe, "--headless", "--convert-to", "pdf",
+                 "--outdir", tmp_dir, str(docx_path)],
+                capture_output=True,
+                timeout=120,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0 and pdf_path.exists() and pdf_path.stat().st_size > 0:
+            return pdf_path
+    return None
+
+
+def _convert_with_word_com(docx_path: Path, tmp_dir: str) -> Path | None:
+    """用本机 Word COM 转 PDF（支持 .doc/.docx，需 pywin32 + Word）。"""
+    try:
+        import pythoncom  # type: ignore
+        import win32com.client  # type: ignore
+    except ImportError:
+        return None
+
+    pdf_path = Path(tmp_dir) / (docx_path.stem + ".pdf")
+    word = None
+    doc = None
+    try:
+        pythoncom.CoInitialize()
+        word = win32com.client.DispatchEx("Word.Application")
+        word.Visible = False
+        word.DisplayAlerts = 0
+        doc = word.Documents.Open(
+            str(docx_path.resolve()),
+            ReadOnly=True,
+            AddToRecentFiles=False,
+            Visible=False,
+        )
+        # wdExportFormatPDF = 17
+        doc.ExportAsFixedFormat(str(pdf_path), 17)
+        if pdf_path.exists() and pdf_path.stat().st_size > 0:
+            return pdf_path
+        return None
+    except Exception:
+        return None
+    finally:
+        try:
+            if doc is not None:
+                doc.Close(False)
+        except Exception:
+            pass
+        try:
+            if word is not None:
+                word.Quit()
+        except Exception:
+            pass
+        try:
+            pythoncom.CoUninitialize()
+        except Exception:
+            pass
+
+
 def _convert_docx_to_pdf(docx_path: Path) -> Path | None:
     """将DOCX/DOC文件转换为PDF。
 
-    优先使用 docx2pdf，回退到 libreoffice --headless。
+    转换链：docx2pdf（若安装）→ LibreOffice（路径探测）→ 本机 Word COM。
+    2026-12 修复：原实现只认 PATH 中的 libreoffice，本机实际装在
+    Program Files；docx2pdf 又未安装，导致所有 .doc/.docx 附件转换失败，
+    且失败件会随中间目录清理而丢失。
 
     Args:
         docx_path: DOCX/DOC 文件路径
@@ -34,44 +122,41 @@ def _convert_docx_to_pdf(docx_path: Path) -> Path | None:
     Returns:
         转换后的临时PDF路径，失败返回 None
     """
-    tmp_dir = tempfile.mkdtemp()
+    tmp_dir = tempfile.mkdtemp(prefix="fssc_doc2pdf_")
+    success = False
     try:
-        # 尝试 docx2pdf (Windows: 需要 Word)
-        try:
-            from docx2pdf import convert
+        pdf_path = Path(tmp_dir) / (docx_path.stem + ".pdf")
 
-            pdf_path = Path(tmp_dir) / (docx_path.stem + ".pdf")
+        # 1) docx2pdf（部分环境已装；未装则跳过）
+        try:
+            from docx2pdf import convert  # type: ignore
+
             convert(str(docx_path), str(pdf_path))
-            if pdf_path.exists():
+            if pdf_path.exists() and pdf_path.stat().st_size > 0:
+                success = True
                 return pdf_path
-        except ImportError:
+        except Exception:
             pass
 
-        # 尝试 LibreOffice
-        try:
-            result = subprocess.run(
-                [
-                    "libreoffice",
-                    "--headless",
-                    "--convert-to",
-                    "pdf",
-                    "--outdir",
-                    tmp_dir,
-                    str(docx_path),
-                ],
-                capture_output=True,
-                timeout=60,
-            )
-            if result.returncode == 0:
-                pdf_path = Path(tmp_dir) / (docx_path.stem + ".pdf")
-                if pdf_path.exists():
-                    return pdf_path
-        except (FileNotFoundError, subprocess.TimeoutExpired):
-            pass
+        # 2) LibreOffice（显式路径探测，避免 PATH 缺失）
+        pdf = _convert_with_libreoffice(docx_path, tmp_dir)
+        if pdf is not None:
+            success = True
+            return pdf
+
+        # 3) Word COM（.doc/.docx 都支持）
+        pdf = _convert_with_word_com(docx_path, tmp_dir)
+        if pdf is not None:
+            success = True
+            return pdf
 
         return None
     except Exception:
         return None
+    finally:
+        # 失败时整目录清掉（可能留下半截 PDF）；成功时由调用方清理
+        if not success:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def merge_pdfs(
@@ -79,19 +164,22 @@ def merge_pdfs(
     output_path: Path,
     image_exts: set[str] | None = None,
     docx_exts: set[str] | None = None,
+    skipped: list[Path] | None = None,
 ) -> tuple[bool, int]:
     """将文件列表合并为单个PDF。
 
     支持的文件类型:
     - .pdf: 直接插入
     - .jpg/.jpeg/.png/.bmp/.tiff: 转为PDF后插入
-    - .docx/.doc: 转换为PDF后插入（需安装 docx2pdf 或 libreoffice）
+    - .docx/.doc: 转换为PDF后插入（docx2pdf / LibreOffice / Word COM）
 
     Args:
         files: 要合并的文件路径列表
         output_path: 输出PDF路径
         image_exts: 图片扩展名集合（默认: {.jpg, .jpeg, .png, .bmp, .tiff}）
         docx_exts: DOCX扩展名集合（默认: {.docx, .doc}）
+        skipped: 可选输出列表；未能并入 PDF 的源文件会追加到此处，
+            调用方据此把附件另存到最终目录，避免中间目录清理后丢失。
 
     Returns:
         (是否成功, 总页数)
@@ -133,12 +221,15 @@ def merge_pdfs(
                     else:
                         # 转换失败不再静默跳过：附件缺失必须可见
                         _log_merge_skip(f, "DOCX转换失败")
+                        _remember_skipped(skipped, f)
                 else:
                     _log_merge_skip(f, "不支持的格式")
+                    _remember_skipped(skipped, f)
             except Exception as e:
                 # 单文件处理失败不影响整体，但必须留痕（附件缺失无告警是
                 # 历史 P1 问题：合并仍返回成功，调用方无从知晓少了附件）
                 _log_merge_skip(f, f"处理异常: {e}")
+                _remember_skipped(skipped, f)
 
         if out_doc.page_count == 0:
             return False, 0
@@ -158,6 +249,16 @@ def merge_pdfs(
             except Exception:
                 pass
         _cleanup_temp_pdfs(temp_pdfs)
+
+
+def _remember_skipped(skipped: list[Path] | None, f: Path) -> None:
+    """把未能并入 PDF 的源文件记入调用方的 skipped 列表。"""
+    if skipped is None:
+        return
+    try:
+        skipped.append(Path(f))
+    except Exception:
+        pass
 
 
 def _log_merge_skip(f: Path, reason: str) -> None:

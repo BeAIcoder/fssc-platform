@@ -708,7 +708,20 @@ class DownloadToolGUI:
         # 等窗口真正可见后再 grab，避免 "grab failed: window not viewable"
         try:
             top.update_idletasks()
+            # 以主窗口为中心，避免出现在 +0+0 被主窗口/其他窗口挡住
+            try:
+                self.root.update_idletasks()
+                rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+                rw, rh = self.root.winfo_width(), self.root.winfo_height()
+                x = rx + (rw - 440) // 2
+                y = ry + (rh - 330) // 2
+                top.geometry(f"440x330+{x}+{y}")
+            except tk.TclError:
+                top.geometry("440x330")
+            top.deiconify()
+            top.attributes("-topmost", True)
             top.lift()
+            top.focus_force()
             top.grab_set()
         except tk.TclError as e:
             log_error("验证码弹窗设置模态", e)

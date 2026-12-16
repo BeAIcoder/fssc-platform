@@ -80,25 +80,28 @@ SELECTORS: Dict[str, Dict[str, List[str]]] = {
             'div:has-text("用户名")',
             '[class*="tab"]:has-text("用户名")',
         ],
-        # 验证码输入框
+        # 验证码输入框（根据2026-12-10页面分析更新）
         "captcha_input": [
-            'input[placeholder*="验证码"]',
-            'input[name="captcha"]',
+            'input[placeholder*="验证码"]',  # 主要选择器
+            'input[name="captcha"]',       # 备用选择器
+            "#captcha",                   # ID选择器
             'input[name="verifyCode"]',
             'input[name="code"]',
-            "#captcha",
         ],
-        # 验证码图片
+        # 验证码图片（根据2026-12-10页面分析更新）
         "captcha_image": [
-            "img#img",
-            "img[onclick]",
-            'img[alt*="验证码"]',
-            'img[src*="captcha"]',
+            "img#img",                    # 主要选择器（实际ID）
+            "img[onclick]",               # 点击刷新选择器
+            'img[alt*="验证码"]',          # alt属性选择器
+            'img[src*="captcha"]',        # src属性选择器
             'img[src*="verify"]',
             '[class*="captcha"] img',
         ],
-        # 验证码刷新按钮
-        "captcha_refresh": ["img#img"],
+        # 验证码刷新按钮（根据2026-12-10页面分析更新）
+        "captcha_refresh": [
+            "img#img",                    # 点击图片本身刷新
+            "img[onclick*='captcha']",    # onclick包含captcha的图片
+        ],
         # 登录按钮
         "login_button": [
             "#dologin",

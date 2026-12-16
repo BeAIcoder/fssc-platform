@@ -15,7 +15,7 @@ from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
 
 from browser_manager import BrowserManager
 import config
-from logger import log_operation, log_error, log_audit, log_debug
+from logger import log_operation, log_error, log_audit, log_debug, mask_username
 from page_utils import safe_click, wait_for_element
 from ui_selectors import SELECTORS
 
@@ -99,7 +99,7 @@ class AuthManager:
         self._captcha_present = False
         self._captcha_cancelled = False
         self._captcha_failed = False
-        log_operation("开始登录", f"URL: {PORTAL_URL}, 用户名: {self._username}")
+        log_operation("开始登录", f"URL: {PORTAL_URL}, 用户名: {mask_username(self._username)}")
         log_debug(
             "登录参数",
             f"密码长度={len(self._password or '')}, "
@@ -624,9 +624,23 @@ class AuthManager:
                     if not loaded:
                         log_operation("验证码图片", f"元素尚未加载完成: {selector}")
                         break
-                    data = await img.screenshot(
-                        type="png", timeout=config.UI_ELEMENT_TIMEOUT_MS
-                    )
+                    try:
+                        # 元素截图会等 document.fonts.ready；部分登录页
+                        # 字体事件永不触发，Playwright 会一直等到页面默认
+                        # 超时（实测 30s）。这里硬性 5s 上限，超时立即走
+                        # HTTP 回退，避免每次登录白等半分钟。
+                        data = await asyncio.wait_for(
+                            img.screenshot(
+                                type="png", timeout=config.UI_ELEMENT_TIMEOUT_MS
+                            ),
+                            timeout=5.0,
+                        )
+                    except asyncio.TimeoutError:
+                        log_operation(
+                            "验证码截图",
+                            "元素截图 5s 未完成，回退 HTTP 获取",
+                        )
+                        break
                     if isinstance(data, (bytes, bytearray)) and data:
                         log_operation(
                             "验证码截图完成",

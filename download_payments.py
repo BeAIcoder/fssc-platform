@@ -78,34 +78,52 @@ REPORT_FILE = OUT_ROOT / "下载报告.json"
 
 # ── 纯逻辑（可测试） ──
 
-def resolve_project(company_code: str, target_codes: set[str] | None = None) -> str:
+def company_code_from_doc_no(document_no: str) -> str:
+    """从单据编号提取前 5 位公司代码（FSSC 编号形如 12345AP06...）。"""
+    m = re.match(r"\s*(\d{5})", str(document_no or ""))
+    return m.group(1) if m else ""
+
+
+def resolve_project(
+    company_code: str,
+    target_codes: set[str] | None = None,
+    document_no: str | None = None,
+) -> str:
     """根据公司代码返回项目名。
 
     优先用 config.COMPANY_CODE_MAP 映射，映射不到且不在目标白名单时返回空串。
+    合同分摊付款单等来源的「公司代码」列可能为空，此时用单据编号前 5 位兜底
+    （实测 2026-11-16 该来源 9 条全被丢弃，10 月批次一条未下载）。
 
     Args:
         company_code: 公司代码。
         target_codes: 目标公司代码集合；为 None 时用 TARGET_COMPANY_CODES。
+        document_no: 单据编号，公司代码为空/未映射时用于兜底。
 
     Returns:
         项目名；不在目标项目内返回 ""。
     """
     codes = target_codes if target_codes is not None else TARGET_COMPANY_CODES
-    code = str(company_code or "").strip()
-    name = config.COMPANY_CODE_MAP.get(code, "")
+    raw_code = str(company_code or "").strip()
+    prefix_code = company_code_from_doc_no(document_no or "")
+    candidates = [raw_code] if raw_code else []
+    if prefix_code and prefix_code != raw_code:
+        candidates.append(prefix_code)
 
-    if target_codes is not None:
-        # GUI 显式指定项目白名单：仅按该集合过滤（含未映射但属于集合的代码）
-        if code in target_codes:
-            return name if name else code
-        return ""
+    for code in candidates:
+        name = config.COMPANY_CODE_MAP.get(code, "")
+        if target_codes is not None:
+            # GUI 显式指定项目白名单：仅按该集合过滤（含未映射但属于集合的代码）
+            if code in target_codes:
+                return name if name else code
+            continue
 
-    # 默认行为：4 个目标项目
-    if name in TARGET_PROJECTS:
-        return name
-    # 兼容未映射但属于目标项目的代码
-    if code in codes:
-        return config.COMPANY_CODE_MAP.get(code, code)
+        # 默认行为：4 个目标项目
+        if name in TARGET_PROJECTS:
+            return name
+        # 兼容未映射但属于目标项目的代码
+        if code in codes:
+            return config.COMPANY_CODE_MAP.get(code, code)
     return ""
 
 
@@ -121,12 +139,26 @@ def filter_records_by_project(records: list[dict], target_codes: set[str] | None
     """
     codes = target_codes if target_codes is not None else TARGET_COMPANY_CODES
     kept = []
+    dropped_by_code: dict[str, int] = {}
     for rec in records:
-        project = resolve_project(rec.get("company_code", ""), codes)
+        doc_no = str(rec.get("document_no", "") or "").strip()
+        code = str(rec.get("company_code", "") or "").strip()
+        project = resolve_project(code, codes, document_no=doc_no)
         if not project:
+            key = code or company_code_from_doc_no(doc_no) or "空"
+            dropped_by_code[key] = dropped_by_code.get(key, 0) + 1
+            log_debug(
+                "项目过滤剔除",
+                f"{doc_no}: 公司代码={code or '空'}, 单据编号前缀="
+                f"{company_code_from_doc_no(doc_no) or '无'}",
+            )
             continue
         rec["project_name"] = project
         kept.append(rec)
+    if dropped_by_code:
+        detail = ", ".join(f"{k}×{v}" for k, v in sorted(dropped_by_code.items()))
+        log_console(f"  项目过滤剔除 {sum(dropped_by_code.values())} 条（{detail}）",
+                    "项目过滤")
     return kept
 
 
@@ -799,22 +831,28 @@ class PaymentDownloader:
             # 原子写入：先合并到 .part 临时文件，成功后再改名，
             # 避免中途崩溃留下半截 PDF 被断点续跑误判"已完成"
             tmp_pdf = final_pdf.with_name(final_pdf.name + ".part")
-            ok, pages = _merge_pdfs_util(files, tmp_pdf)
+            skipped_files: list[Path] = []
+            ok, pages = _merge_pdfs_util(files, tmp_pdf, skipped=skipped_files)
             if ok:
                 os.replace(str(tmp_pdf), str(final_pdf))
-                # 保留不可合并附件：xlsx/zip 等格式无法并入 PDF，
-                # 但属于业务凭证（如税金底稿），随合并 PDF 一并保存到
-                # 最终目录，避免随中间目录清理而丢失
-                kept = self._preserve_unmergeable(files, final_dir)
+                # 保留未能并入 PDF 的附件：xlsx/zip 等格式无法转换，
+                # Word 转换失败也属于此类；它们都是业务凭证，必须随
+                # 合并 PDF 另存到最终目录，避免中间目录清理后丢失。
+                kept = self._preserve_unmergeable(
+                    files, final_dir, force=skipped_files)
                 if kept:
-                    self._log(f"    另存不可合并附件 {len(kept)} 个: "
+                    self._log(f"    另存未合并附件 {len(kept)} 个: "
                               f"{[k.name for k in kept]}")
                 result["status"] = "completed"
                 result["output_pdf"] = str(final_pdf)
                 result["pages"] = pages
                 self._log(f"    → {pages}页 ✅ {final_pdf.name}")
             else:
-                result["errors"].append("合并 PDF 失败")
+                # 整份合并失败时把全部附件另存，宁多勿丢
+                kept = self._preserve_unmergeable(
+                    files, final_dir, force=files)
+                note = f"（附件已另存 {len(kept)} 个）" if kept else ""
+                result["errors"].append(f"合并 PDF 失败{note}")
                 try:
                     if tmp_pdf.exists():
                         tmp_pdf.unlink()
@@ -840,21 +878,33 @@ class PaymentDownloader:
     _MERGEABLE_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".docx", ".doc"}
 
     @staticmethod
-    def _preserve_unmergeable(files: list[Path], final_dir: Path) -> list[Path]:
-        """把无法并入 PDF 的附件（xlsx/zip 等）复制到最终目录保留。
+    def _preserve_unmergeable(
+        files: list[Path],
+        final_dir: Path,
+        force: list[Path] | None = None,
+    ) -> list[Path]:
+        """把无法并入 PDF 的附件（xlsx/zip/转换失败的 Word）复制到最终目录。
 
         merge_pdfs 只支持 pdf/图片/docx，其余格式在合并时被跳过；
         中间目录随后会被清理，若不另存，这类业务凭证（如税金底稿 xlsx）
-        会整体丢失。复制失败仅记日志，不影响主流程。
+        会整体丢失。force 中的文件即使扩展名「可合并」也强制另存
+        （用于 Word 转换失败、整份合并失败等场景）。复制失败仅记日志，
+        不影响主流程。
         """
         import shutil
 
+        final_dir.mkdir(parents=True, exist_ok=True)
+        force_keys = {
+            str(Path(p).resolve()) for p in (force or []) if p is not None
+        }
         kept: list[Path] = []
         for f in files:
             try:
-                if f.suffix.lower() in PaymentDownloader._MERGEABLE_EXTS:
-                    continue
                 if not f.exists():
+                    continue
+                key = str(f.resolve())
+                if (f.suffix.lower() in PaymentDownloader._MERGEABLE_EXTS
+                        and key not in force_keys):
                     continue
                 dest = final_dir / f.name
                 if dest.exists():

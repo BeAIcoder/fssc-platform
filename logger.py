@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import functools
 import logging
@@ -16,6 +17,30 @@ _FILE_LOG_LEVEL = os.getenv("FILE_LOG_LEVEL", "DEBUG").upper()
 # 可用环境变量 LOG_MAX_BYTES / LOG_BACKUP_COUNT 覆盖）
 _LOG_MAX_BYTES = int(os.getenv("LOG_MAX_BYTES", str(10 * 1024 * 1024)))  # 10MB
 _LOG_BACKUP_COUNT = int(os.getenv("LOG_BACKUP_COUNT", "5"))
+_URL_CREDENTIALS = re.compile(r"(?i)([?&](?:username|password|passwd|pwd)=)([^&#\s]+)")
+
+
+def mask_username(value: Any) -> str:
+    text = str(value or "")
+    if len(text) <= 2:
+        return "*" * len(text)
+    if len(text) <= 4:
+        return text[0] + "***"
+    return text[:3] + "***" + text[-2:]
+
+
+def mask_url_credentials(value: Any) -> str:
+    return _URL_CREDENTIALS.sub(lambda match: match.group(1) + "***", str(value or ""))
+
+
+class CredentialMaskFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        masked = mask_url_credentials(message)
+        if masked != message:
+            record.msg = masked
+            record.args = ()
+        return True
 
 
 def _parse_level(level_str: str) -> int:
@@ -47,6 +72,7 @@ def setup_logger(name: str = "automation") -> logging.Logger:
     if logger.handlers:
         return logger
 
+    logger.addFilter(CredentialMaskFilter())
     logger.setLevel(_parse_level(_FILE_LOG_LEVEL))
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -160,6 +186,11 @@ def log_console(msg: str = "", operation: str = "") -> None:
 def log_error(operation: str, error: Exception | str) -> None:
     msg = f"操作: {operation} | 错误: {error}"
     logger.error(msg, exc_info=isinstance(error, Exception))
+
+
+def log_info(operation: str, detail: str = "") -> None:
+    """记录 INFO 级日志（与 log_operation 相同，为了兼容性）。"""
+    log_operation(operation, detail)
 
 
 def log_audit(action: str, target: str, result: str = "成功") -> None:

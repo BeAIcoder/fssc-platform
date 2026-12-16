@@ -257,10 +257,27 @@ class TestDataFilterGetTotalCount:
         assert result == 123
 
     @pytest.mark.asyncio
+    async def test_get_total_count_parses_body_text_fallback(
+            self, data_filter, mock_page):
+        """分页选择器隐藏时，正文「共 N 条」仍可解析。"""
+        mock_page.locator().is_visible = AsyncMock(return_value=False)
+        mock_page.locator().count = AsyncMock(return_value=0)
+        mock_page.locator().inner_text = AsyncMock(return_value="共 65 条")
+
+        with patch.object(data_filter, "_get_iframe_content", new_callable=AsyncMock) as mock_iframe:
+            mock_iframe.return_value = mock_page
+
+            result = await data_filter.get_total_count()
+
+        assert result == 65
+
+    @pytest.mark.asyncio
     async def test_get_total_count_returns_zero_on_failure(self, data_filter, mock_page):
         """验证分页信息和表格行数均无法获取时返回 0。"""
         mock_page.locator().is_visible = AsyncMock(return_value=False)
         mock_page.locator().count = AsyncMock(return_value=0)
+        # 正文也不含「共 N 条」分页文本
+        mock_page.locator().inner_text = AsyncMock(return_value="无分页信息")
 
         with patch.object(data_filter, "_get_iframe_content", new_callable=AsyncMock) as mock_iframe:
             mock_iframe.return_value = mock_page

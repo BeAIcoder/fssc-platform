@@ -33,6 +33,7 @@ import config
 from batch_export_v5 import BatchExporterV5
 from browser_manager import BrowserManager
 from download_payments import (
+    PaymentDownloader,
     build_final_dirname,
     deduplicate_by_content,
     find_existing_pdf,
@@ -558,15 +559,25 @@ class InvoiceSupplementDownloader:
             # 原子写入：先合并到 .part 临时文件，成功后再改名，
             # 避免中途崩溃留下半截 PDF 被断点续跑误判"已完成"
             tmp_pdf = final_pdf.with_name(final_pdf.name + ".part")
-            ok, pages = _merge_pdfs_util(files, tmp_pdf)
+            skipped_files: list[Path] = []
+            ok, pages = _merge_pdfs_util(files, tmp_pdf, skipped=skipped_files)
             if ok:
                 os.replace(str(tmp_pdf), str(final_pdf))
+                # 未能并入 PDF 的附件（zip/xlsx/转换失败的 Word）另存，
+                # 否则随中间目录清理丢失（补录单常见「结算资料.zip」）
+                kept = PaymentDownloader._preserve_unmergeable(
+                    files, final_dir, force=skipped_files)
+                if kept:
+                    self._log(f"    另存未合并附件 {len(kept)} 个")
                 result["status"] = "completed"
                 result["output_pdf"] = str(final_pdf)
                 result["pages"] = pages
                 self._log(f"    → {pages}页 ✅ {final_pdf.name}")
             else:
-                result["errors"].append("合并 PDF 失败")
+                kept = PaymentDownloader._preserve_unmergeable(
+                    files, final_dir, force=files)
+                note = f"（附件已另存 {len(kept)} 个）" if kept else ""
+                result["errors"].append(f"合并 PDF 失败{note}")
                 try:
                     if tmp_pdf.exists():
                         tmp_pdf.unlink()

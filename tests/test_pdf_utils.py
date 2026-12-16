@@ -83,6 +83,32 @@ class TestMergePdfs:
         success, pages = merge_pdfs([tmp_path / "no1.pdf", tmp_path / "no2.pdf"], out)
         assert success is False
 
+    def test_unsupported_file_recorded_in_skipped(self, tmp_path):
+        pdf = tmp_path / "a.pdf"
+        _create_pdf(pdf)
+        zip_file = tmp_path / "b.zip"
+        zip_file.write_bytes(b"PK\x03\x04")
+        out = tmp_path / "merged.pdf"
+        skipped = []
+        success, pages = merge_pdfs([pdf, zip_file], out, skipped=skipped)
+        assert success is True and pages == 1
+        assert skipped == [zip_file]
+
+    def test_doc_conversion_failure_recorded_in_skipped(
+            self, tmp_path, monkeypatch):
+        import utils.pdf_utils as pu
+
+        pdf = tmp_path / "a.pdf"
+        _create_pdf(pdf)
+        doc = tmp_path / "合同.doc"
+        doc.write_bytes(b"doc-bytes")
+        monkeypatch.setattr(pu, "_convert_docx_to_pdf", lambda _p: None)
+        out = tmp_path / "merged.pdf"
+        skipped = []
+        success, pages = merge_pdfs([pdf, doc], out, skipped=skipped)
+        assert success is True and pages == 1
+        assert skipped == [doc]
+
 
 class TestExtractPagesByIndices:
     """页面提取"""

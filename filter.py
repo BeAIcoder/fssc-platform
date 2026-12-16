@@ -12,6 +12,7 @@
 """
 
 import asyncio
+import re
 from typing import Optional
 
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
@@ -477,8 +478,6 @@ class DataFilter:
                     element = page.locator(selector).first
                     if await element.is_visible(timeout=config.UI_CLICK_TIMEOUT_MS):
                         text = await element.inner_text()
-                        # 从文本中提取数字
-                        import re
                         numbers = re.findall(r'\d+', text)
                         if numbers:
                             total = int(numbers[-1])
@@ -487,6 +486,22 @@ class DataFilter:
                 except Exception as e:
                     log_error("获取总记录数选择器失败", e)
                     continue
+
+            # 策略1b：分页组件结构变化时，扫描正文中的「共 N 条」。
+            # 2026-12 修复：部分来源（合同分摊/资金划拨）分页选择器
+            # 全部匹配不到，原实现直接报错并返回 0，日志每次刷 ERROR。
+            try:
+                body_text = await page.locator("body").inner_text(
+                    timeout=config.UI_CLICK_TIMEOUT_MS)
+            except Exception:
+                body_text = ""
+            if body_text:
+                matches = re.findall(
+                    r"(?:共|总共|合计)\s*(\d+)\s*条", body_text)
+                if matches:
+                    total = max(int(m) for m in matches)
+                    log_operation("获取总记录数", f"总数: {total} (正文)")
+                    return total
 
             # 策略2：通过 bootstrapTable API 获取总记录数
             try:
@@ -518,17 +533,18 @@ class DataFilter:
                 )
                 count = await rows.count()
                 if count > 0:
-                    log_error(
+                    # 总数未知不是运行错误：apply_filter 会用 pageSize=5000
+                    # 兜底一次性加载。按 INFO 记录，避免日志每次刷 ERROR。
+                    log_operation(
                         "获取总记录数",
-                        f"无法解析分页信息，仅统计到当前页行数 {count}，"
-                        "真实总数未知（分页表可能存在更多页）",
+                        f"分页信息不可解析，当前页 {count} 行；"
+                        "将由调用方按 5000 条大分页兜底",
                     )
                     return 0
             except Exception as e:
                 log_error("统计表格行数失败", e)
-                pass
 
-            log_error("获取总记录数", "无法从页面解析总记录数")
+            log_operation("获取总记录数", "当前页无数据行")
             return 0
 
         except Exception as e:

@@ -62,6 +62,13 @@ hiddenimports += [
     "utils.pdf_utils",
     "utils.ledger_utils",
     "utils.text_utils",
+    # Word 附件转 PDF（utils.pdf_utils 的 COM 回退）
+    "win32com",
+    "win32com.client",
+    "win32com.client.dynamic",
+    "win32com.client.gencache",
+    "pythoncom",
+    "pywintypes",
 ]
 
 excludes = [

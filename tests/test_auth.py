@@ -433,6 +433,26 @@ class TestAuthCaptchaCapture:
         fetch.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_screenshot_timeout_falls_back_to_http(self, auth, mock_page):
+        """元素截图等字体事件不返回时，5s 上限后立即走 HTTP 回退。"""
+        img = mock_page.locator()
+        img.evaluate = AsyncMock(return_value=True)
+        img.screenshot = AsyncMock(return_value=b"should-not-be-used")
+
+        async def _timeout(coro, timeout):
+            coro.close()  # 避免未等待的协程告警
+            raise asyncio.TimeoutError
+
+        with patch("auth.asyncio.wait_for", new=_timeout), patch.object(
+            auth, "_fetch_captcha_image", new_callable=AsyncMock,
+            return_value=b"http-bytes",
+        ) as fetch:
+            data = await auth._capture_captcha_image(mock_page, "/captcha.jpg")
+
+        assert data == b"http-bytes"
+        fetch.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_falls_back_when_image_not_loaded(self, auth, mock_page):
         img = mock_page.locator()
         img.evaluate = AsyncMock(return_value=False)

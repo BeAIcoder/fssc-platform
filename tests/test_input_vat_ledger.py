@@ -397,6 +397,92 @@ class TestOutputInvoiceGate:
         assert rep["deduct_tax_total"] == pytest.approx(-60.00)
 
 
+class TestCrossYearInvoice:
+    """窗口年度之前的发票要带跨期提示，防重复抵扣。"""
+
+    @pytest.fixture()
+    def ledger(self, tmp_path):
+        return InputVatLedger(bm=None, date_start="2026-10-01", date_end="",
+                              output_dir=tmp_path, include_all=True)
+
+    def test_pre_year_invoice_gets_remark(self, ledger):
+        old = _inv(invoice_no="25532000000192643643",
+                   invoice_date="2025-12-29",
+                   seller_name="某投资商业管理有限公司",
+                   amount_total=131471.34, amount_tax=7441.77,
+                   amount_no_tax=124029.57)
+        rep = ledger.finalize([], [old], [])
+        assert rep["invoice_count"] == 1
+        assert "早于 2026 年" in rep["invoices"][0]["remark"]
+        assert "以前年度" in rep["invoices"][0]["remark"]
+
+    def test_current_year_invoice_has_no_cross_year_remark(self, ledger):
+        cur = _inv(invoice_no="26532000000000000009",
+                   invoice_date="2026-10-15",
+                   seller_name="某供应商有限公司",
+                   amount_total=1060.00, amount_tax=60.00,
+                   amount_no_tax=1000.00)
+        rep = ledger.finalize([], [cur], [])
+        assert rep["invoice_count"] == 1
+        assert "早于 2026 年" not in rep["invoices"][0]["remark"]
+
+
+class TestExcludedDocSummary:
+    """GUI 完成弹窗要显示窗口外/无票单据，避免误以为漏票。"""
+
+    def test_excluded_note_contains_count_and_top_reasons(self):
+        from input_vat_gui import excluded_note
+
+        note = excluded_note({
+            "excluded_docs_count": 13,
+            "excluded_reasons": {
+                "制单2026-09-17/审批完成2026-09-17 均早于 2026-10-25": 16,
+                "无发票附件/明细（或均不可解析）": 13,
+                "制单2026-10-15/审批完成2026-10-15 均早于 2026-10-25": 11,
+                "制单2026-09-03/审批完成2026-09-03 均早于 2026-10-25": 7,
+            },
+        })
+        assert "13 笔" in note
+        assert "×16" in note
+        # 只列前 3 条原因
+        assert "×7" not in note
+
+    def test_excluded_note_accepts_legacy_list_report(self):
+        """旧报告 excluded_docs 是逐条 list，不是整数。"""
+        from input_vat_gui import excluded_note
+
+        note = excluded_note({
+            "excluded_docs": [
+                {"document_no": "A", "reason": "窗口外"},
+                {"document_no": "B", "reason": "窗口外"},
+                {"document_no": "C", "reason": "无发票附件"},
+            ],
+        })
+        assert "3 笔" in note
+        assert "窗口外×2" in note
+        assert "无发票附件×1" in note
+
+    def test_excluded_note_empty_when_no_exclusions(self):
+        from input_vat_gui import excluded_note
+
+        assert excluded_note({"excluded_docs_count": 0}) == ""
+        assert excluded_note({"excluded_docs": []}) == ""
+        assert excluded_note({}) == ""
+
+    def test_finalize_report_exposes_count_and_reasons(self, tmp_path):
+        ledger = InputVatLedger(
+            bm=None, date_start="2026-10-01", date_end="",
+            output_dir=tmp_path, include_all=True)
+        rep = ledger.finalize(
+            [], [],
+            [{"document_no": "X", "reason": "窗口外"},
+             {"document_no": "Y", "reason": "窗口外"},
+             {"document_no": "Z", "reason": "无发票附件"}],
+        )
+        assert rep["excluded_docs_count"] == 3
+        assert rep["excluded_reasons"] == {"窗口外": 2, "无发票附件": 1}
+
+
 class TestInvalidAmountGate:
     """金额合理性校验不通过的记录不得进台账/汇总。"""
 

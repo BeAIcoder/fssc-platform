@@ -1733,6 +1733,18 @@ class InputVatLedger:
             if is_pass_einvoice:
                 pending_einvoice.append(inv)
                 continue
+            # 跨年度提示：开票日期早于窗口年度 1 月 1 日（如 2026-10 窗口
+            # 出现 2025-12-29 发票），需人工确认是否已在以前年度抵扣。
+            inv_year = (self.date_start or "")[:4]
+            inv_date = str(inv.get("invoice_date") or "")[:10]
+            if (inv_year.isdigit() and inv_date
+                    and inv_date < f"{inv_year}-01-01"):
+                inv = dict(inv)
+                _append_remark(
+                    inv,
+                    f"开票日期 {inv_date} 早于 {inv_year} 年，"
+                    "请确认未在以前年度申报抵扣",
+                )
             kept.append(inv)
 
         period = f"{self.date_start or '不限'}_{self.date_end or '至今'}"
@@ -1913,6 +1925,8 @@ class InputVatLedger:
                 "invoices": pending_einvoice,
             },
             "excluded_docs": excluded,
+            "excluded_docs_count": len(excluded),
+            "excluded_reasons": _count_by_key(excluded, "reason"),
             "ledger_xlsx": str(xlsx_path),
             "merged_pdf": str(bundle_path) if ok else "",
             "merged_pages": pages,

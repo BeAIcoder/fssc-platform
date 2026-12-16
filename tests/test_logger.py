@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from logger import setup_logger, log_operation, log_error, log_console
+from logger import setup_logger, log_operation, log_error, log_console, mask_username, mask_url_credentials
 
 
 class TestSetupLogger:
@@ -89,3 +89,18 @@ class TestLogConsole:
             log_console("消息")
             mock_print.assert_called_once_with("消息")
             mock_log_op.assert_called_once_with("", "消息")
+
+
+class TestCredentialMasking:
+    def test_username_is_masked(self):
+        assert mask_username("testuser123") == "tes***23"
+        assert mask_username("abc") == "a***"
+        assert mask_username("") == ""
+
+    def test_url_credentials_are_masked(self):
+        text = "URL=http://example.test/?userName=testuser123&password=secret#top"
+        masked = mask_url_credentials(text)
+        assert "testuser123" not in masked
+        assert "secret" not in masked
+        assert "userName=***" in masked
+        assert "password=***" in masked

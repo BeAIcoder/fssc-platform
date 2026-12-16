@@ -99,3 +99,10 @@ receipt_files.json
 
 # 业主租金台账 dev 运行产物（探测/e2e 输出）
 dev/owner_rent/
+
+# 运行状态与探针产物（2026-12-16 整理）
+.health_monitor/
+_qa_probe/
+
+# 本机保全备份（保留在磁盘，不入库）
+backup_*/

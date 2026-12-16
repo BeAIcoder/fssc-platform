@@ -43,6 +43,41 @@ from browser_manager import ensure_browsers as _ensure_browsers
 
 import config
 from config import ensure_directories
+
+
+def excluded_note(rep: dict) -> str:
+    """窗口外/无票/状态剔除的摘要（避免用户误以为漏票）。
+
+    兼容两种报告形态：`excluded_docs_count`（新）或 `excluded_docs`
+    （旧报告为逐条清单 list；也接受整数）。
+    """
+    rep = rep or {}
+    raw = rep.get("excluded_docs_count")
+    if raw is None:
+        raw = rep.get("excluded_docs")
+    if isinstance(raw, (list, tuple)):
+        n = len(raw)
+    else:
+        try:
+            n = int(raw or 0)
+        except (TypeError, ValueError):
+            n = 0
+    if not n:
+        return ""
+
+    reasons = rep.get("excluded_reasons")
+    if not reasons and isinstance(raw, (list, tuple)):
+        reasons = {}
+        for item in raw:
+            if isinstance(item, dict):
+                reason = str(item.get("reason") or "").strip()
+                if reason:
+                    reasons[reason] = reasons.get(reason, 0) + 1
+    reasons = reasons or {}
+    top = sorted(reasons.items(), key=lambda kv: -kv[1])[:3]
+    detail = "；".join(f"{r}×{c}" for r, c in top)
+    return (f"未纳入单据: {n} 笔（窗口外/无票/状态剔除）"
+            + (f"：{detail}" if detail else "") + "\n")
 import auth as auth_mod
 import navigator as navigator_mod
 from logger import log_error
@@ -257,34 +292,50 @@ class InputVatGUI:
             self.open_btn.config(state=tk.NORMAL)
 
     def _poll_queue(self) -> None:
+        """轮询后台消息；单条消息异常不能中断 after 链。
+
+        2026-12-06：验证码弹窗创建失败曾让 after 链断掉，表现是
+        「验证码弹窗一直不出来、界面卡住」。
+        """
         try:
             while True:
-                kind, payload = self._msg_queue.get_nowait()
-                if kind == "log":
-                    self._append_log(payload)
-                elif kind == "status":
-                    self.status_var.set(payload)
-                elif kind == "progress":
-                    self.progress_var.set(payload)
-                elif kind == "captcha":
-                    self._show_captcha_dialog(payload)
-                elif kind == "done":
-                    self._set_running(False)
-                    self.status_var.set("完成")
-                    self._append_log(payload)
-                    messagebox.showinfo("完成", payload)
-                elif kind == "stopped":
-                    self._set_running(False)
-                    self.status_var.set("已停止")
-                    self._append_log(payload)
-                elif kind == "error":
-                    self._set_running(False)
-                    self.status_var.set("失败")
-                    self._append_log(payload)
-                    messagebox.showerror("错误", payload)
-        except queue.Empty:
-            pass
-        self.root.after(200, self._poll_queue)
+                try:
+                    kind, payload = self._msg_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle_message(kind, payload)
+                except Exception as e:
+                    log_error("处理界面消息失败", e)
+        finally:
+            try:
+                self.root.after(200, self._poll_queue)
+            except tk.TclError:
+                pass
+
+    def _handle_message(self, kind: str, payload) -> None:
+        if kind == "log":
+            self._append_log(payload)
+        elif kind == "status":
+            self.status_var.set(payload)
+        elif kind == "progress":
+            self.progress_var.set(payload)
+        elif kind == "captcha":
+            self._show_captcha_dialog(payload)
+        elif kind == "done":
+            self._set_running(False)
+            self.status_var.set("完成")
+            self._append_log(payload)
+            messagebox.showinfo("完成", payload)
+        elif kind == "stopped":
+            self._set_running(False)
+            self.status_var.set("已停止")
+            self._append_log(payload)
+        elif kind == "error":
+            self._set_running(False)
+            self.status_var.set("失败")
+            self._append_log(payload)
+            messagebox.showerror("错误", payload)
 
     # ── 任务控制 ──
 
@@ -347,6 +398,7 @@ class InputVatGUI:
         if not self._running:
             return
         self._stop_event.set()
+        self._cancel_captcha_dialog()
         self.status_var.set("正在停止…（等待当前步骤完成）")
         self._append_log("收到停止请求…")
 
@@ -384,60 +436,125 @@ class InputVatGUI:
             pass
         return result["value"]
 
+    def _cancel_captcha_dialog(self) -> None:
+        """关闭验证码弹窗并唤醒工作线程（停止任务/窗口关闭时）。"""
+        top = getattr(self, "_captcha_dialog", None)
+        if top is not None:
+            try:
+                if top.winfo_exists():
+                    top.destroy()
+            except Exception:
+                pass
+            self._captcha_dialog = None
+        if self._captcha_result is not None:
+            self._captcha_result["value"] = None
+        if self._captcha_done is not None:
+            self._captcha_done.set()
+
     def _show_captcha_dialog(self, image_path: str) -> None:
+        """主线程显示验证码弹窗：居中、置顶、确保可见后再 grab。"""
         top = tk.Toplevel(self.root)
+        self._captcha_dialog = top
         top.title("请输入验证码")
-        top.geometry("380x230")
         top.resizable(False, False)
         top.transient(self.root)
-        top.grab_set()
+        finished = {"done": False}
 
-        ttk.Label(top, text="请在下方输入图片中的验证码：").pack(pady=(12, 6))
-        try:
-            from PIL import Image, ImageTk
-            img = Image.open(image_path).convert("RGB")
-            w, h = img.size
-            scale = min(1.0, 200 / h)
-            img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))),
-                             Image.LANCZOS)
-            photo = ImageTk.PhotoImage(img)
-            lbl = ttk.Label(top, image=photo)
-            lbl.image = photo
-            lbl.pack(pady=4)
-        except Exception as e:
-            log_error("显示验证码图片", e)
-            ttk.Label(top, text="（无法显示验证码图片，请查看浏览器）").pack(pady=8)
-
-        entry_var = tk.StringVar()
-        entry = ttk.Entry(top, textvariable=entry_var, width=24,
-                          font=("Consolas", 14))
-        entry.pack(pady=8)
-        entry.focus_set()
-
-        def on_submit() -> None:
-            val = entry_var.get().strip()
-            if not val:
-                messagebox.showwarning("提示", "请输入验证码", parent=top)
+        def finish(value) -> None:
+            if finished["done"]:
                 return
+            finished["done"] = True
             if self._captcha_result is not None:
-                self._captcha_result["value"] = val
-            self._captcha_done.set()
-            top.destroy()
+                self._captcha_result["value"] = value
+            if self._captcha_done is not None:
+                self._captcha_done.set()
+            try:
+                top.grab_release()
+            except tk.TclError:
+                pass
+            try:
+                if top.winfo_exists():
+                    top.destroy()
+            except Exception:
+                pass
+            if getattr(self, "_captcha_dialog", None) is top:
+                self._captcha_dialog = None
 
-        def on_cancel() -> None:
-            if self._captcha_result is not None:
-                self._captcha_result["value"] = None
-            self._captcha_done.set()
-            top.destroy()
+        try:
+            ttk.Label(top, text="请在下方输入图片中的验证码：").pack(pady=(12, 6))
+            try:
+                from PIL import Image, ImageTk
+                img = Image.open(image_path).convert("RGB")
+                w, h = img.size
+                # 原图约 93×30，放大到 220 宽，否则几乎看不清
+                scale = min(6.0, max(1.0, 220 / max(w, 1)))
+                img = img.resize(
+                    (max(1, int(w * scale)), max(1, int(h * scale))),
+                    Image.LANCZOS,
+                )
+                photo = ImageTk.PhotoImage(img)
+                lbl = ttk.Label(top, image=photo, relief=tk.SOLID, borderwidth=1)
+                lbl.image = photo
+                lbl.pack(pady=4)
+            except Exception as e:
+                log_error("显示验证码图片", e)
+                ttk.Label(top, text="（无法显示验证码图片，请查看浏览器）").pack(pady=8)
 
-        btn_frame = ttk.Frame(top)
-        btn_frame.pack(pady=6)
-        ttk.Button(btn_frame, text="确定", command=on_submit, width=10).pack(
-            side=tk.LEFT, padx=6)
-        ttk.Button(btn_frame, text="取消", command=on_cancel, width=10).pack(
-            side=tk.LEFT, padx=6)
-        entry.bind("<Return>", lambda _e: on_submit())
-        top.protocol("WM_DELETE_WINDOW", on_cancel)
+            entry_var = tk.StringVar()
+            entry = ttk.Entry(
+                top, textvariable=entry_var, width=24,
+                font=("Consolas", 16), justify=tk.CENTER,
+            )
+            entry.pack(pady=8)
+
+            def on_submit() -> None:
+                val = entry_var.get().strip()
+                if not val:
+                    messagebox.showwarning("提示", "请输入验证码", parent=top)
+                    return
+                finish(val)
+
+            def on_cancel() -> None:
+                finish(None)
+
+            btn_frame = ttk.Frame(top)
+            btn_frame.pack(pady=6)
+            ttk.Button(btn_frame, text="确定", command=on_submit, width=10).pack(
+                side=tk.LEFT, padx=6)
+            ttk.Button(btn_frame, text="取消", command=on_cancel, width=10).pack(
+                side=tk.LEFT, padx=6)
+            entry.bind("<Return>", lambda _e: on_submit())
+            top.protocol("WM_DELETE_WINDOW", on_cancel)
+            top.after(180_000, on_cancel)
+
+            top.update_idletasks()
+            try:
+                self.root.update_idletasks()
+                rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+                rw, rh = self.root.winfo_width(), self.root.winfo_height()
+                w, h = 380, 260
+                x = rx + (rw - w) // 2
+                y = ry + (rh - h) // 2
+                top.geometry(f"{w}x{h}+{x}+{y}")
+            except tk.TclError:
+                top.geometry("380x260")
+            top.deiconify()
+            top.attributes("-topmost", True)
+            top.lift()
+            top.focus_force()
+            entry.focus_set()
+            try:
+                top.grab_set()
+            except tk.TclError as e:
+                log_error("验证码弹窗设置模态", e)
+        except Exception as e:
+            log_error("验证码弹窗创建失败", e)
+            try:
+                top.destroy()
+            except Exception:
+                pass
+            self._captcha_dialog = None
+            finish(None)
 
     async def _async_job(self, job: dict) -> None:
         # 覆盖地址（config/auth/navigator 均在 import 时快照，需同步更新）
@@ -522,7 +639,8 @@ class InputVatGUI:
             if not report or not report.get("invoice_count"):
                 pend = (report or {}).get("passenger_einvoice_pending") or {}
                 msg = ("未采集到满足条件的进项发票。\n"
-                       f"输出目录: {job['output_dir'] / 'input_vat_ledger'}")
+                       + excluded_note(report or {})
+                       + f"输出目录: {job['output_dir'] / 'input_vat_ledger'}")
                 if pend.get("count"):
                     msg += (f"\n另有待定-旅客运输电子普票 {pend['count']} 张"
                             f"（税额 {pend['amount_tax']}），见台账「待定」页")
@@ -538,6 +656,7 @@ class InputVatGUI:
                 f"未纳入(非可抵扣): {len(report.get('dropped_not_deductible') or [])} 张"
                 f" | 跨单重复: {report.get('duplicate_skipped', 0)} 张"
                 f" | 需人工核对: {report.get('need_manual_count', 0)} 张\n"
+                + excluded_note(report)
                 + (f"待定-旅客运输电子普票: {pend.get('count', 0)} 张"
                    f"（税额 {pend.get('amount_tax', 0)}，未计入；"
                    f"确认可抵后勾选界面选项重跑）\n" if pend.get("count") else "")

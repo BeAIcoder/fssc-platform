@@ -26,6 +26,19 @@ class TestResolveProject:
         # （当前 COMPANY_CODE_MAP 已含全部 4 个，此处验证逻辑）
         assert dp.resolve_project("90000") != ""
 
+    def test_empty_company_code_falls_back_to_doc_no_prefix(self):
+        # 合同分摊付款单「公司代码」列可能为空：用单据编号前 5 位兜底
+        assert dp.resolve_project(
+            "", document_no="90002AP0626091800006") == "茶溪"
+
+    def test_unmapped_company_code_falls_back_to_doc_no_prefix(self):
+        assert dp.resolve_project(
+            "99999", document_no="90001AP0626091800006") == "金湾"
+
+    def test_non_target_prefix_still_empty(self):
+        assert dp.resolve_project(
+            "", document_no="99999AP0626091800006") == ""
+
 
 class TestFilterRecordsByProject:
     def test_keeps_only_target_projects(self):
@@ -49,6 +62,32 @@ class TestFilterRecordsByProject:
         rec = {"document_no": "X", "company_code": "90001"}
         kept = dp.filter_records_by_project([rec])
         assert kept[0]["project_name"] == "金湾"
+
+    def test_keeps_empty_company_code_via_doc_no_prefix(self):
+        records = [
+            {"document_no": "90002AP0626091800006", "company_code": ""},
+            {"document_no": "90001AP0626091800007", "company_code": None},
+        ]
+        kept = dp.filter_records_by_project(records)
+        assert {r["project_name"] for r in kept} == {"茶溪", "金湾"}
+
+    def test_non_target_empty_code_still_dropped(self):
+        records = [{"document_no": "99999AP0626091800006", "company_code": ""}]
+        assert dp.filter_records_by_project(records) == []
+
+
+class TestPreserveUnmergeable:
+    def test_mergeable_word_kept_only_when_forced(self, tmp_path):
+        doc = tmp_path / "合同.doc"
+        doc.write_bytes(b"doc-bytes")
+        final_dir = tmp_path / "final"
+        # 正常路径：.doc 视为可合并，不另存
+        assert dp.PaymentDownloader._preserve_unmergeable([doc], final_dir) == []
+        # 转换失败时 force：必须另存，避免中间目录清理后丢失
+        kept = dp.PaymentDownloader._preserve_unmergeable(
+            [doc], final_dir, force=[doc])
+        assert kept == [final_dir / "合同.doc"]
+        assert (final_dir / "合同.doc").read_bytes() == b"doc-bytes"
 
 
 class TestTitleGroupDir:

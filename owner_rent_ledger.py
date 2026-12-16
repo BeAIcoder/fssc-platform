@@ -1038,9 +1038,13 @@ class OwnerRentLedger:
 
             # 5. 合并为合订件（原子写：.part → 改名，防半截文件被幂等误判）
             tmp_pdf = approval_pdf.with_name(approval_pdf.name + ".part")
-            ok, pages = _merge_pdfs_util(files, tmp_pdf)
+            skipped_files: list[Path] = []
+            ok, pages = _merge_pdfs_util(files, tmp_pdf, skipped=skipped_files)
             if not ok:
-                result["errors"].append("合并 PDF 失败")
+                kept = PaymentDownloader._preserve_unmergeable(
+                    files, rec_dir, force=files)
+                note = f"（附件已另存 {len(kept)} 个）" if kept else ""
+                result["errors"].append(f"合并 PDF 失败{note}")
                 try:
                     if tmp_pdf.exists():
                         tmp_pdf.unlink()
@@ -1063,10 +1067,11 @@ class OwnerRentLedger:
             except Exception as e:
                 log_error("写 meta", f"{doc_no}: {e}")
 
-            # 6. 不可并入 PDF 的附件（xlsx/zip 等）随合订件保留
-            kept = PaymentDownloader._preserve_unmergeable(files, rec_dir)
+            # 6. 未能并入 PDF 的附件（xlsx/zip/转换失败的 Word）随合订件保留
+            kept = PaymentDownloader._preserve_unmergeable(
+                files, rec_dir, force=skipped_files)
             if kept:
-                self._log(f"    另存不可合并附件 {len(kept)} 个")
+                self._log(f"    另存未合并附件 {len(kept)} 个")
 
             # 7. 归属周期从合订件全文解析
             period, label = parse_attribution_period(
