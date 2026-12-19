@@ -294,7 +294,7 @@ def captcha_fallback(image_path: str) -> str:
     try:
         with open(image_path, 'rb') as f:
             print(f"图片大小: {len(f.read())} 字节")
-    except:
+    except Exception:
         pass
     
     while True:

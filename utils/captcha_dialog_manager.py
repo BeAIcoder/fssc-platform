@@ -263,7 +263,7 @@ class CaptchaDialogManager:
             if dialog and dialog.winfo_exists():
                 try:
                     dialog.destroy()
-                except:
+                except Exception:
                     pass
         
         return result
