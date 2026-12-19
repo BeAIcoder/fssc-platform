@@ -113,7 +113,7 @@ _VOID_STATUS_KEYWORDS = ("作废", "驳回", "撤销")
 #: 列表 iframe URL 特征（与 filter/data_extractor 一致）
 _LIST_FRAME_MARK = "fin_index"
 
-#: 付款池 bootstrapTable 原始行字段 → 内部字段映射（dev/owner_rent_raw_fields.py 实测 61 字段）。
+#: 付款池 bootstrapTable 原始行字段 → 内部字段映射（dev/_归档/owner_rent_raw_fields.py 实测 61 字段）。
 #: getData 一次 evaluate 即取全量，避免 DataExtractor 逐格 inner_text
 #: （1085 行 × 35 列 ≈ 30-45 分钟/来源）。
 _RAW_FIELD_MAP: dict[str, str] = {

@@ -32,7 +32,7 @@
 | `utils/` 模块 | **7 个** | `ledger_utils` / `pdf_utils` / `voucher_utils` / `report_utils` / `text_utils` / `bank_parsers` / `page_classify` |
 | `bip_printer/` 模块 | **9 个** | navigation / query / printing / printing_batch / printing_extract / printing_layout / models / constants / utils |
 | `tests/` | **66 文件 / 1647 函数 / ~20,000 行** | pytest.ini 管辖，全量 61.7s 跑完 |
-| `dev/` 辅助脚本 | **43 个** | 打包辅助 / 验证 / 历史排查脚本（增量较多，可在后续整理轮归档无用项） |
+| `dev/` 辅助脚本 | **32 个**（2026-12-19 整理后：30 个跟踪 + 2 个本地忽略） | 打包辅助 / 验证 / 常用工具；另有 **61 个**一次性历史排查脚本已归档至 `dev/_归档/`（git mv 保留追溯） |
 | `scripts/` 工具 | **8 个** | build_input_vat_tool / build_owner_rent_tool / build_download_tool / build_exe / bundle_browser / ci_check / check_desensitize / verify_input_vat_fix |
 | 根脚本总行数 | **~32,300 行** | |
 | 台账数据 | `paymentAccount/` 已清空 | 台账已外置业务档案区（不入库）；工具运行时按 config/local_business.json 定位 |
@@ -83,7 +83,7 @@
 |------|------|------|
 | GitHub filter-repo 前旧对象 | 重写前历史仍在 GitHub 仓库对象中 | 联系 GitHub Support 清理（总览待办 #2） |
 | dist 旧 exe `.bak` 堆积 | `.bak_20260929`、`.bak_20261026_1505` 各 ~87-90MB | 确认无需回滚后删除 |
-| `dev/` 43 个脚本增量 | 历史排查/验证脚本累积 | 后续整理轮归档无用项 |
+| `dev/` 历史排查脚本 | 2026-12-19 迭代 6 已整理：61 个一次性历史排查/验证脚本移入 `dev/_归档/`；根目录保留 30 个跟踪脚本 + 2 个本地 `update_credentials.*`（被 `.gitignore` 的 `*_credentials.*` 忽略，文档仍在引用） | 长期未用可从 `_归档/` 再清理；可考虑为 `update_credentials.*` 增 `.gitignore` 白名单例外 |
 | 商业 OCR TODO | `auth.py` ddddocr 验证码识别 | 当前可用，待需要时升级 |
 
 ### 6.2 维护建议
