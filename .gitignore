@@ -7,6 +7,9 @@
 # 凭据文件
 *_credentials.*
 !tests/test_*_credentials.py
+# 交互式更新凭据的脚本（更新 .env 的工具，本身不含凭据）——2026-12-19 收尾轮纳入跟踪
+!dev/update_credentials.py
+!dev/update_credentials.bat
 *.pem
 *.key
 # DPAPI 加密的系统密钥文件（.secret.key.dpapi，误提交即敞口）
